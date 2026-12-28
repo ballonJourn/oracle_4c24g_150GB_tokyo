@@ -14,7 +14,7 @@ oci-request-signer 0.2.0，均为 MIT 许可）+ 本仓库的部署脚本（`dep
    - 网络上的攻击者（TLS 之外的部分）
    - 写错的配置导致自伤（被计费、刷爆 API）
    - 进程中断、重启、并发运行
-4. **修复后验证**：每条问题都有自动化测试。Rust 单元测试 67 个，端到端/攻击场景 42 个
+4. **修复后验证**：每条问题都有自动化测试。Rust 单元测试 67 个，端到端/攻击场景 46 个
    （`tests/e2e.sh`）。模拟服务端会**校验真实的 RSA 签名**。另外通过了 clippy `-D warnings`、
    shellcheck 和 `systemd-analyze security`（得分 1.7，评级 OK）。
 
@@ -59,7 +59,15 @@ oci-request-signer 0.2.0，均为 MIT 许可）+ 本仓库的部署脚本（`dep
 只有 `state/` 目录可写。另外：没有任何 capability、开启 `MemoryDenyWriteExecute`、
 限制系统调用为 `@system-service`、地址族只允许 `AF_INET/AF_INET6/AF_UNIX`、
 内存上限 256 MB。二进制和 `ctl.sh` 归 root 所有，服务用户无法替换。
-`systemd-analyze security` 的暴露评分是 **1.7（OK）**。
+`systemd-analyze security` 的暴露评分是 **1.7（OK）**（按 systemd 255 计算）。
+
+**旧版 systemd（例如 CentOS 7 的 219）**：`deploy.sh` 会按本机 systemd 版本生成单元文件
+（`systemd/render.sh`），只保留这个版本认识的选项，较新的选项换成旧的等价写法：
+`ReadWriteDirectories`、`ProtectSystem=full`、`MemoryLimit`。不这样做的话，`ProtectHome=read-only`
+会生效，而开放写入的 `ReadWritePaths` 不会生效，结果 state 目录变成只读，服务一启动就退出
+（部署到 CentOS 7 时实际遇到过）。在 219 上沙箱会弱一些，主要是没有系统调用过滤，也没有
+内核相关的保护项，但用户隔离、`NoNewPrivileges`、零 capability、只读的 /usr 和 /etc、
+只读的 /home（state 目录除外）、私有 /tmp 都还在。
 
 ## 残留风险（无法在代码里消除）
 

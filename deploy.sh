@@ -120,9 +120,17 @@ fi
 "$BASE/app/bin/ctl.sh" fix-perms >/dev/null
 
 # ── 6. systemd (installed, NOT enabled) ──────────────────────────────────────
-sed -e "s#@BASE@#$BASE#g" -e "s#@USER@#$SVC_USER#g" "$REPO_DIR/systemd/oci-a1-catcher.service" \
-    >/etc/systemd/system/oci-a1-catcher.service
+SYSTEMD_VER="$(systemctl --version | awk 'NR==1 {print $2}')"
+say "systemd $SYSTEMD_VER: rendering the unit with the directives it supports"
+bash "$REPO_DIR/systemd/render.sh" "$SYSTEMD_VER" "$BASE" "$SVC_USER" \
+    <"$REPO_DIR/systemd/oci-a1-catcher.service" >/etc/systemd/system/oci-a1-catcher.service.new
+mv -f /etc/systemd/system/oci-a1-catcher.service.new /etc/systemd/system/oci-a1-catcher.service
 systemctl daemon-reload
+systemctl reset-failed oci-a1-catcher 2>/dev/null || true
+if command -v systemd-analyze >/dev/null; then
+    warn="$(systemd-analyze verify /etc/systemd/system/oci-a1-catcher.service 2>&1 | grep -i 'oci-a1-catcher' || true)"
+    [[ -z "$warn" ]] || { echo "$warn"; say "WARNING: systemd-analyze reported the lines above"; }
+fi
 if systemctl is-active -q oci-a1-catcher; then
     say "service was running: restarting on the new build"
     systemctl restart oci-a1-catcher

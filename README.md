@@ -79,7 +79,7 @@ deploy.sh      构建并安装
 app/bin/ctl.sh 运维命令 oci-a1
 systemd/       加固过的服务单元（systemd-analyze security 评分 1.7）
 config/        catcher.env / notify.env 模板
-tests/         e2e.sh 和会校验 RSA 签名的模拟 OCI 服务端（42 个场景，含攻击场景）
+tests/         e2e.sh 和会校验 RSA 签名的模拟 OCI 服务端（46 个场景，含攻击场景）
 ```
 
 部署后的 `/home/dylan/oci-a1`：`bin/` 和 `app/` 归 root 所有（权限 755）；

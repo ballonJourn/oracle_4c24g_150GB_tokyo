@@ -34,6 +34,10 @@ for d in "$CONF" "$CONF/oci" "$STATE"; do
 done
 
 as_svc() { runuser -u "$SVC_USER" -- "$@"; }
+SYSTEMD_VER="$(systemctl --version | awk 'NR==1 {print $2}')"
+# The service's own lines (SyslogIdentifier) OR systemd's lines about the unit: on old systemd
+# a process that exits instantly is not attributed to its unit, so -u alone can miss its output.
+journal() { journalctl --no-pager SYSLOG_IDENTIFIER=oci-arm-catcher + UNIT="$UNIT" + _SYSTEMD_UNIT="$UNIT" "$@"; }
 catcher() {
     as_svc env -i PATH=/usr/bin:/bin HOME="$BASE" NO_COLOR=1 "$BIN" "$@" \
         --oci-config "$CONF/oci/config"
@@ -68,14 +72,20 @@ case "${1:-}" in
         ;;
     notify-test)
         # Same user and the same sandbox properties as the real service, so a passing test
-        # proves the alert will also get out when the instance is caught.
-        unit_file="/etc/systemd/system/$UNIT"
-        mapfile -t props < <(sed -n '/^\[Service\]/,/^\[Install\]/p' "$unit_file" |
-            grep -E '^[A-Z][A-Za-z]+=' |
-            grep -vE '^(Type|ExecStart|Restart|RestartSec|RestartPreventExitStatus|TimeoutStopSec)=')
-        args=(); for p in "${props[@]}"; do args+=(-p "$p"); done
-        systemd-run --quiet --wait --pipe --collect "${args[@]}" \
-            "$BIN" notify-test --notify-file "$CONF/notify.env"
+        # proves the alert will also get out when the instance is caught. systemd-run --pipe
+        # and --collect need systemd >= 236; older hosts (CentOS 7) test as the service user.
+        if (( SYSTEMD_VER >= 236 )); then
+            unit_file="/etc/systemd/system/$UNIT"
+            mapfile -t props < <(sed -n '/^\[Service\]/,/^\[Install\]/p' "$unit_file" |
+                grep -E '^[A-Z][A-Za-z]+=' |
+                grep -vE '^(Type|ExecStart|Restart|RestartSec|RestartPreventExitStatus|TimeoutStopSec|SyslogIdentifier|StartLimitInterval)=')
+            args=(); for p in "${props[@]}"; do args+=(-p "$p"); done
+            systemd-run --quiet --wait --pipe --collect "${args[@]}" \
+                "$BIN" notify-test --notify-file "$CONF/notify.env"
+        else
+            as_svc env -i PATH=/usr/bin:/bin HOME="$BASE" NO_COLOR=1 \
+                "$BIN" notify-test --notify-file "$CONF/notify.env"
+        fi
         ;;
     start)
         "$0" check
@@ -94,10 +104,10 @@ case "${1:-}" in
             fi
         done
         echo "--- last attempts"
-        journalctl -u "$UNIT" -n 15 --no-pager 2>/dev/null || true
+        journal -n 15 2>/dev/null || true
         ;;
     logs)
-        journalctl -u "$UNIT" -f -n 50
+        journal -f -n 50
         ;;
     reset)
         as_svc rm -f "$STATE/DONE" "$STATE/STOPPED"

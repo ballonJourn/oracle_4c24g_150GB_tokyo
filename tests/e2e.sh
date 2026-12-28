@@ -201,6 +201,17 @@ chmod 644 "$T/notify-mail.env"; "$BIN" notify-test --notify-file "$T/notify-mail
 check "  mail settings file chmod 644 -> refused" test "$rc" -eq 2
 chmod 600 "$T/notify-mail.env"
 
+echo "== systemd unit rendering (CentOS 7 = systemd 219 vs current)"
+bash "$REPO/systemd/render.sh" 219 /home/dylan/oci-a1 ocia1 <"$REPO/systemd/oci-a1-catcher.service" >"$T/u219"
+bash "$REPO/systemd/render.sh" 255 /home/dylan/oci-a1 ocia1 <"$REPO/systemd/oci-a1-catcher.service" >"$T/u255"
+check "219: no directive newer than 219 (that is what made the state dir read-only)" \
+    bash -c "! grep -qE '^(ReadWritePaths|ProtectSystem=strict|StartLimitIntervalSec|MemoryMax|ProtectKernel|ProtectControlGroups|ProtectClock|ProtectHostname|ProtectProc|ProcSubset|RestrictNamespaces|RestrictRealtime|RestrictSUIDSGID|LockPersonality|MemoryDenyWriteExecute|AmbientCapabilities|SystemCallFilter)' '$T/u219'"
+check "219: state dir writable via ReadWriteDirectories, ProtectSystem=full, StartLimitInterval" \
+    bash -c "grep -q '^ReadWriteDirectories=/home/dylan/oci-a1/state' '$T/u219' && grep -q '^ProtectSystem=full' '$T/u219' && grep -q '^StartLimitInterval=0' '$T/u219'"
+check "255: full hardening (strict, ReadWritePaths, syscall filter)" \
+    bash -c "grep -q '^ProtectSystem=strict' '$T/u255' && grep -q '^ReadWritePaths=/home/dylan/oci-a1/state' '$T/u255' && grep -q '^SystemCallFilter=@system-service' '$T/u255'"
+check "no unrendered @tags or placeholders left" bash -c "! grep -qE '^@|@BASE@|@USER@' '$T/u219' '$T/u255'"
+
 echo "== check is read-only"
 reset; start_mock MOCK_EXISTING=terminated
 "$BIN" check --env-file "$C/catcher.env" --oci-config "$C/oci/config" --state-dir "$S" --notify-file "$C/notify.env" >"$T/out" 2>&1; rc=$?

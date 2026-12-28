@@ -28,7 +28,7 @@ jobs:
         run: tests/e2e.sh engine/target/release/oci-arm-catcher
       - name: shellcheck
         working-directory: .
-        run: shellcheck -S warning deploy.sh app/bin/ctl.sh tests/e2e.sh
+        run: shellcheck -S warning deploy.sh app/bin/ctl.sh tests/e2e.sh systemd/render.sh
       - uses: actions/upload-artifact@v4
         with:
           name: oci-arm-catcher-x86_64-linux

@@ -1,4 +1,5 @@
-# Installed by deploy.sh; @BASE@ and @USER@ are filled in there.
+# Template: rendered by systemd/render.sh (called from deploy.sh) for the host's systemd version.
+# "@N@" lines need systemd >= N, "@<N@" lines are fallbacks for older systemd (CentOS 7 = 219).
 [Unit]
 Description=OCI Tokyo VM.Standard.A1.Flex catcher (4 OCPU / 24 GB / 150 GB)
 Documentation=https://github.com/ballonJourn/oracle_4c24g_150GB_tokyo
@@ -8,12 +9,13 @@ After=network-online.target time-sync.target
 ConditionPathExists=!@BASE@/state/DONE
 ConditionPathExists=!@BASE@/state/STOPPED
 # Keep restarting through crashes forever (no start-limit lockout)
-StartLimitIntervalSec=0
+@230@StartLimitIntervalSec=0
 
 [Service]
 Type=simple
 User=@USER@
 Group=@USER@
+@<230@StartLimitInterval=0
 # The binary itself: duplicate guard before every attempt, retries every RETRY_INTERVAL,
 # writes state/DONE on success and state/STOPPED on a permanent error, holds state/lock.
 ExecStart=@BASE@/bin/oci-arm-catcher run \
@@ -27,35 +29,40 @@ RestartSec=60
 RestartPreventExitStatus=1 2
 TimeoutStopSec=20
 Environment=NO_COLOR=1
+# Tag every line so `oci-a1 logs` finds them even from a process that exits instantly
+SyslogIdentifier=oci-arm-catcher
 
 # ── Hardening: it needs outbound HTTPS and its own state dir, nothing else ──
 NoNewPrivileges=yes
 UMask=0077
-ProtectSystem=strict
+@232@ProtectSystem=strict
+@<232@ProtectSystem=full
 ProtectHome=read-only
-ReadWritePaths=@BASE@/state
+@231@ReadWritePaths=@BASE@/state
+@<231@ReadWriteDirectories=@BASE@/state
 PrivateTmp=yes
 PrivateDevices=yes
-ProtectKernelTunables=yes
-ProtectKernelModules=yes
-ProtectKernelLogs=yes
-ProtectControlGroups=yes
-ProtectClock=yes
-ProtectHostname=yes
-ProtectProc=invisible
-ProcSubset=pid
+@232@ProtectKernelTunables=yes
+@232@ProtectKernelModules=yes
+@244@ProtectKernelLogs=yes
+@232@ProtectControlGroups=yes
+@245@ProtectClock=yes
+@242@ProtectHostname=yes
+@247@ProtectProc=invisible
+@247@ProcSubset=pid
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
-RestrictNamespaces=yes
-RestrictRealtime=yes
-RestrictSUIDSGID=yes
-LockPersonality=yes
-MemoryDenyWriteExecute=yes
+@233@RestrictNamespaces=yes
+@231@RestrictRealtime=yes
+@242@RestrictSUIDSGID=yes
+@235@LockPersonality=yes
+@231@MemoryDenyWriteExecute=yes
 CapabilityBoundingSet=
-AmbientCapabilities=
+@229@AmbientCapabilities=
 SystemCallArchitectures=native
-SystemCallFilter=@system-service
-SystemCallFilter=~@privileged @resources
-MemoryMax=256M
+@239@SystemCallFilter=@system-service
+@239@SystemCallFilter=~@privileged @resources
+@231@MemoryMax=256M
+@<231@MemoryLimit=256M
 TasksMax=32
 
 [Install]
