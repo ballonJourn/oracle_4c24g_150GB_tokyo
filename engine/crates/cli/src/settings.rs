@@ -137,6 +137,7 @@ pub fn plan(args: &LaunchArgs, file: &EnvFile) -> Result<Plan> {
     let display_name =
         pick(args.display_name.clone(), file, "DISPLAY_NAME")?.unwrap_or("arm-free-1".into());
     let boot_volume_gb = pick(args.boot_volume_gb, file, "BOOT_VOLUME_GB")?;
+    let boot_volume_vpus = pick(args.boot_volume_vpus, file, "BOOT_VOLUME_VPUS_PER_GB")?;
     let interval = pick(args.retry_interval, file, "RETRY_INTERVAL")?.unwrap_or(DEFAULT_INTERVAL);
     let max_attempts = pick(args.max_attempts, file, "MAX_ATTEMPTS")?;
 
@@ -223,6 +224,13 @@ pub fn plan(args: &LaunchArgs, file: &EnvFile) -> Result<Plan> {
             BOOT_GB_RANGE.end()
         ));
     }
+    if let Some(v) = boot_volume_vpus
+        && !(v % 10 == 0 && (10..=120).contains(&v))
+    {
+        bad.push(format!(
+            "BOOT_VOLUME_VPUS_PER_GB={v} must be 10 (Balanced), 20, or 30..120 in steps of 10 (OCI maximum is 120)"
+        ));
+    }
     // Against the loopback test mock (the only endpoint override the client accepts) even
     // shorter intervals are fine: nothing real can be hammered.
     let min_interval = if std::env::var_os(oci_arm_catcher_core::client::ENDPOINT_OVERRIDE_VAR)
@@ -270,6 +278,7 @@ pub fn plan(args: &LaunchArgs, file: &EnvFile) -> Result<Plan> {
                 source_type: "image".to_owned(),
                 image_id: image_id.unwrap_or_default(),
                 boot_volume_size_in_gbs: boot_volume_gb,
+                boot_volume_vpus_per_gb: boot_volume_vpus,
             },
             create_vnic_details: VnicDetails {
                 subnet_id: subnet_id.unwrap_or_default(),
@@ -546,6 +555,13 @@ MEMORY_GB=12
         assert_eq!(p.interval, Duration::from_millis(1500));
         assert_eq!(p.guard_every, GUARD_EVERY);
         assert_eq!(p.details.source_details.boot_volume_size_in_gbs, Some(150));
+        assert_eq!(p.details.source_details.boot_volume_vpus_per_gb, None);
+        for vpus in [10u64, 20, 30, 120] {
+            let mut f = tokyo(dir.path());
+            f.insert("BOOT_VOLUME_VPUS_PER_GB".into(), vpus.to_string());
+            let p = plan(&LaunchArgs::default(), &f).unwrap();
+            assert_eq!(p.details.source_details.boot_volume_vpus_per_gb, Some(vpus));
+        }
         assert!(check_region(&p, &f, "ap-tokyo-1").is_ok());
         let err = check_region(&p, &f, "us-ashburn-1")
             .unwrap_err()
@@ -574,6 +590,10 @@ MEMORY_GB=12
             ("MEMORY_GB", "512", "MEMORY_GB"),
             ("BOOT_VOLUME_GB", "10", "BOOT_VOLUME_GB"),
             ("BOOT_VOLUME_GB", "5000", "BOOT_VOLUME_GB"),
+            ("BOOT_VOLUME_VPUS_PER_GB", "150", "BOOT_VOLUME_VPUS_PER_GB"),
+            ("BOOT_VOLUME_VPUS_PER_GB", "0", "BOOT_VOLUME_VPUS_PER_GB"),
+            ("BOOT_VOLUME_VPUS_PER_GB", "25", "BOOT_VOLUME_VPUS_PER_GB"),
+            ("BOOT_VOLUME_VPUS_PER_GB", "130", "BOOT_VOLUME_VPUS_PER_GB"),
             ("MAX_ATTEMPTS", "0", "MAX_ATTEMPTS"),
             ("SUBNET_ID", "ocid1.subnet.oc1..s/../../x", "SUBNET_ID"),
             ("IMAGE_ID", "ocid1.subnet.oc1..s", "IMAGE_ID"),

@@ -366,6 +366,7 @@ mod tests {
                     source_type: "image".into(),
                     image_id: "i".into(),
                     boot_volume_size_in_gbs: None,
+                    boot_volume_vpus_per_gb: None,
                 },
                 create_vnic_details: VnicDetails {
                     subnet_id: "s".into(),

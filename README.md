@@ -1,7 +1,7 @@
 # oracle_4c24g_150GB_tokyo
 
 在一台常开的 Linux 主机上自动抢 Oracle Cloud **东京（ap-tokyo-1）** 的 `VM.Standard.A1.Flex`：
-**4 OCPU / 24 GB 内存 / 150 GB 启动盘**。每 1.5 秒重试一次（遇到 429 自动退避），创建成功后自动停止，以后也不会再创建。
+**4 OCPU / 24 GB 内存 / 150 GB 启动盘（120 VPU/GB，Ultra High Performance）**。每 1.5 秒重试一次（遇到 429 自动退避），创建成功后自动停止，以后也不会再创建。
 
 程序本体在 `engine/`：它是 [deeplabua/oci-arm-catcher](https://github.com/deeplabua/oci-arm-catcher)
 v0.1.11 的文件（MIT 许可，不含 git 历史），在此基础上做了安全加固并加了新功能。
@@ -81,13 +81,16 @@ deploy.sh      构建并安装
 app/bin/ctl.sh 运维命令 oci-a1
 systemd/       加固过的服务单元（systemd-analyze security 评分 1.7）
 config/        catcher.env / notify.env 模板
-tests/         e2e.sh 和会校验 RSA 签名的模拟 OCI 服务端（49 个场景，含攻击场景）
+tests/         e2e.sh 和会校验 RSA 签名的模拟 OCI 服务端（50 个场景，含攻击场景）
 ```
 
 部署后的 `/home/dylan/oci-a1`：`bin/` 和 `app/` 归 root 所有（权限 755）；
 `conf/` 和 `state/` 归 `ocia1` 所有（目录 700，文件 600）。
 
 ## 计费提醒
+
+启动盘性能 `BOOT_VOLUME_VPUS_PER_GB=120` 不在免费额度内：超出默认 10 VPU 的部分按 $0.0017 / VPU / GB / 月收费，
+150 GB 每月约 $28。改成 10 就不收这笔费用。
 
 Always Free 的 A1 额度在 2026-06-15 之后是 2 OCPU / 12 GB。按量付费账户据报道仍然免费使用 4/24，
 但 Oracle 没有官方确认。实例建好后请看「账单 → 成本分析」，并设置预算告警。

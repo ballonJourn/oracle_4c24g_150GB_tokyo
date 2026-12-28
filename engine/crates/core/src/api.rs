@@ -58,6 +58,13 @@ pub struct SourceDetails {
         skip_serializing_if = "Option::is_none"
     )]
     pub boot_volume_size_in_gbs: Option<u64>,
+    /// Boot volume performance in VPUs per GB: 10 Balanced (OCI default), 20 Higher
+    /// Performance, 30-120 Ultra High Performance. Above 10 is billed per VPU-GB-month.
+    #[serde(
+        rename = "bootVolumeVpusPerGB",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub boot_volume_vpus_per_gb: Option<u64>,
 }
 
 /// The primary VNIC.
@@ -295,6 +302,7 @@ mod tests {
                 source_type: "image".into(),
                 image_id: "ocid1.image".into(),
                 boot_volume_size_in_gbs: None,
+                boot_volume_vpus_per_gb: None,
             },
             create_vnic_details: VnicDetails {
                 subnet_id: "ocid1.subnet".into(),
@@ -311,8 +319,11 @@ mod tests {
         assert_eq!(json["metadata"]["ssh_authorized_keys"], "ssh-ed25519 AAAA");
 
         let mut with_boot = details;
+        assert!(json["sourceDetails"].get("bootVolumeVpusPerGB").is_none());
         with_boot.source_details.boot_volume_size_in_gbs = Some(100);
+        with_boot.source_details.boot_volume_vpus_per_gb = Some(120);
         let json = serde_json::to_value(&with_boot).unwrap();
         assert_eq!(json["sourceDetails"]["bootVolumeSizeInGBs"], 100);
+        assert_eq!(json["sourceDetails"]["bootVolumeVpusPerGB"], 120);
     }
 }

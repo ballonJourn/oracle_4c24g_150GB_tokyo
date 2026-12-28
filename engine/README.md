@@ -12,7 +12,7 @@ Source of the `oci-arm-catcher` binary this repository deploys.
 cargo test --workspace          # 70 tests, incl. security tests
 cargo clippy --workspace --all-targets -- -D warnings
 cargo build --release --locked
-../tests/e2e.sh                 # 49 end-to-end + attack scenarios against a signature-checking mock
+../tests/e2e.sh                 # 50 end-to-end + attack scenarios against a signature-checking mock
 ```
 
 Usage, for any region (the Tokyo deployment uses `../config/catcher.env.example`):

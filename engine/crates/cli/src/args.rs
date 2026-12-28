@@ -96,6 +96,7 @@ impl LaunchArgs {
                 .clone()
                 .or_else(|| before.display_name.clone()),
             boot_volume_gb: self.boot_volume_gb.or(before.boot_volume_gb),
+            boot_volume_vpus: self.boot_volume_vpus.or(before.boot_volume_vpus),
             retry_interval: self.retry_interval.or(before.retry_interval),
             max_attempts: self.max_attempts.or(before.max_attempts),
         }
@@ -140,6 +141,11 @@ pub struct LaunchArgs {
     /// Boot volume size in GB [default: Oracle's, 50].
     #[arg(long, value_name = "GB")]
     pub boot_volume_gb: Option<u64>,
+
+    /// Boot volume performance, VPUs per GB: 10 (Balanced, OCI default), 20, 30..120 in steps
+    /// of 10 (Ultra High). Above 10 costs extra per GB-month.
+    #[arg(long, value_name = "VPUS")]
+    pub boot_volume_vpus: Option<u64>,
 
     /// Seconds between attempts [default: 300].
     #[arg(long, value_name = "SECONDS")]

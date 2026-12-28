@@ -63,9 +63,10 @@ check "exit 0" test "$rc" -eq 0
 check "  3 LaunchInstance calls" test "$(launches)" -eq 3
 check "  DONE holds the instance OCID (mode 600)" \
     bash -c "grep -q ocid1.instance.oc1.ap-tokyo-1.caught '$S/DONE' && [[ \$(stat -c %a '$S/DONE') == 600 ]]"
-check "  every request: A1.Flex 4 OCPU / 24 GB / 150 GB, Tokyo AD, our SSH key" \
+check "  every request: A1.Flex 4 OCPU / 24 GB / 150 GB @ 120 VPU/GB, Tokyo AD, our SSH key" \
     jq -e -s 'length == 3 and all(.[]; .shape == "VM.Standard.A1.Flex" and .shapeConfig.ocpus == 4
         and .shapeConfig.memoryInGBs == 24 and .sourceDetails.bootVolumeSizeInGBs == 150
+        and .sourceDetails.bootVolumeVpusPerGB == 120
         and .availabilityDomain == "Test:AP-TOKYO-1-AD-1"
         and (.metadata.ssh_authorized_keys | test("AAAAITEST")))' "$T/launches.jsonl"
 
@@ -169,7 +170,7 @@ check "SSH_KEY_FILE / OCPUS from the process environment are ignored" \
     bash -c "jq -e -s 'all(.[]; .shapeConfig.ocpus == 4 and (.metadata.ssh_authorized_keys | test(\"AAAAITEST\")))' '$T/launches.jsonl' >/dev/null"
 
 echo "== dangerous settings"
-for kv in "OCPUS=40" "MEMORY_GB=512" "BOOT_VOLUME_GB=5000" "EXPECT_REGION=us-ashburn-1" "SUBNET_ID=ocid1.subnet.oc1.us-ashburn-1.x"; do
+for kv in "OCPUS=40" "MEMORY_GB=512" "BOOT_VOLUME_GB=5000" "BOOT_VOLUME_VPUS_PER_GB=150" "EXPECT_REGION=us-ashburn-1" "SUBNET_ID=ocid1.subnet.oc1.us-ashburn-1.x"; do
     reset; cp "$C/catcher.env" "$T/env.bak"
     sed -i "s#^${kv%%=*}=.*#$kv#" "$C/catcher.env"
     start_mock; rc=$(run_bin)

@@ -103,7 +103,10 @@ fn catch(
         d.shape_config.memory_in_gbs
     );
     if let Some(gb) = d.source_details.boot_volume_size_in_gbs {
-        println!("Boot volume: {gb} GB");
+        println!(
+            "Boot volume: {gb} GB, {}",
+            vpus_label(d.source_details.boot_volume_vpus_per_gb)
+        );
     }
     let ads = format!(
         "Availability domain{}: {}",
@@ -229,12 +232,13 @@ fn check(launch: &LaunchArgs, common: &CommonArgs, env_file: &EnvFile) -> Result
         settings::check_region(&plan, env_file, client.region())?;
         let d = &plan.details;
         println!(
-            "OK: settings valid: {A1_FLEX} {} OCPU / {} GB / boot {} GB, retry every {}s, AD {}",
+            "OK: settings valid: {A1_FLEX} {} OCPU / {} GB / boot {} GB ({}), retry every {}s, AD {}",
             d.shape_config.ocpus,
             d.shape_config.memory_in_gbs,
             d.source_details
                 .boot_volume_size_in_gbs
                 .map_or("default".to_owned(), |g| g.to_string()),
+            vpus_label(d.source_details.boot_volume_vpus_per_gb),
             plan.interval.as_secs_f64(),
             plan.availability_domains.join(",")
         );
@@ -280,6 +284,15 @@ fn notify_test(common: &CommonArgs) -> Result<()> {
         Ok(())
     } else {
         anyhow::bail!("failed: {}", failed.join(", "))
+    }
+}
+
+/// `120 VPUs/GB (Ultra High Performance)`.
+fn vpus_label(vpus: Option<u64>) -> String {
+    match vpus {
+        None | Some(10) => "10 VPUs/GB (Balanced)".to_owned(),
+        Some(20) => "20 VPUs/GB (Higher Performance)".to_owned(),
+        Some(v) => format!("{v} VPUs/GB (Ultra High Performance, billed above 10)"),
     }
 }
 

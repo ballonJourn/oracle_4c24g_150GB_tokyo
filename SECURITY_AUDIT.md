@@ -14,7 +14,7 @@ oci-request-signer 0.2.0，均为 MIT 许可）+ 本仓库的部署脚本（`dep
    - 网络上的攻击者（TLS 之外的部分）
    - 写错的配置导致自伤（被计费、刷爆 API）
    - 进程中断、重启、并发运行
-4. **修复后验证**：每条问题都有自动化测试。Rust 单元测试 70 个，端到端/攻击场景 49 个
+4. **修复后验证**：每条问题都有自动化测试。Rust 单元测试 70 个，端到端/攻击场景 50 个
    （`tests/e2e.sh`）。模拟服务端会**校验真实的 RSA 签名**。另外通过了 clippy `-D warnings`、
    shellcheck 和 `systemd-analyze security`（得分 1.7，评级 OK）。
 
@@ -35,7 +35,7 @@ oci-request-signer 0.2.0，均为 MIT 许可）+ 本仓库的部署脚本（`dep
 | 7 | 中 | 签名库 `client.rs`：`OCI_ARM_CATCHER_ENDPOINT` | 这个"仅供测试"的环境变量可以把所有**已签名请求**发往任意 URL（包括明文 http） | 只允许 `http(s)://127.0.0.1｜localhost｜[::1]:端口`；拒绝 userinfo、路径和其他主机名 | 签名库 9 个反例 + e2e 4 个端点 |
 | 8 | 中 | 签名库 `config.rs`、上游 `api.rs` | `region`、`tenancy` 没有校验，直接拼进主机名和 URL 路径。例如 `region=evil.com/x#` 会让已签名请求发到 `iaas.evil.com` | 校验 region、OCID、fingerprint 的格式；路径里的 tenancy 做 URL 编码 | 签名库测试 + e2e「region 主机注入」 |
 | 9 | 中（计费） | 上游 `catcher.rs` | 只靠 `opc-retry-token` 防重复。如果 OCI 返回 5xx 但实例其实已经建好，程序会**换一个新令牌重试，建出第二台**。重启或并发运行时也一样 | **每次 LaunchInstance 之前**都用 ListInstances 检查，发现活着的 A1 就以「已存在」结束；查询暂时失败时跳过这一轮，不盲目创建；用 state 目录下的文件锁保证同时只有一个进程 | core 4 个单元测试；e2e「500 但已创建」「并发锁」「已有实例」 |
-| 10 | 中（计费/滥用） | 上游 `settings.rs` | `RETRY_INTERVAL=0` 会让程序毫无间隔地狂刷 API，可能导致账户被限流甚至标记；`OCPUS`、`MEMORY_GB` 可以是 NaN、负数或 40；启动盘没有上限 | 重试间隔 1–86400 秒，可以用小数（只有指向本机测试端点时才允许更短）；**遇到 429 自动指数退避**（30 秒起翻倍，最长 10 分钟，遵守 Retry-After）；高频轮询时防重复检查最多每 60 秒一次，但结果说不准的那次尝试之后必定检查，所以调用量不会翻倍，也不会降低防重复能力；日志改为汇总输出；OCPU 1–4、内存 1–24 GB 且都必须是整数；启动盘 50–200 GB；`EXPECT_REGION` 锁定区域；子网、镜像、AD 必须属于配置里的区域 | settings 单元测试 16 种危险值 + e2e 6 项 |
+| 10 | 中（计费/滥用） | 上游 `settings.rs` | `RETRY_INTERVAL=0` 会让程序毫无间隔地狂刷 API，可能导致账户被限流甚至标记；`OCPUS`、`MEMORY_GB` 可以是 NaN、负数或 40；启动盘没有上限 | 重试间隔 1–86400 秒，可以用小数（只有指向本机测试端点时才允许更短）；**遇到 429 自动指数退避**（30 秒起翻倍，最长 10 分钟，遵守 Retry-After）；高频轮询时防重复检查最多每 60 秒一次，但结果说不准的那次尝试之后必定检查，所以调用量不会翻倍，也不会降低防重复能力；日志改为汇总输出；OCPU 1–4、内存 1–24 GB 且都必须是整数；启动盘 50–200 GB；启动盘性能只接受 10、20、30–120（步长 10，OCI 上限）；`EXPECT_REGION` 锁定区域；子网、镜像、AD 必须属于配置里的区域 | settings 单元测试 16 种危险值 + e2e 6 项 |
 | 11 | 中 | 依赖 | `serde_json` 1.0.154（RUSTSEC-2026-0650 解析不可信输入时栈溢出，另有 -0649、-0659）、`url` 2.5.8（-0592）、`cookie`（-0594）、`zbus`（-0724，D-Bus 拒绝服务），以及 3 个已无人维护的 crate | 升级到已修复版本；去掉桌面通知（notify-rust）及其整条 D-Bus 依赖链 | `cargo audit`：**0 个漏洞，0 个警告**（共 135 个依赖） |
 | 12 | 低 | 上游 `settings.rs` | 只要文件里没有 "PRIVATE KEY"，`SSH_KEY_FILE` 指向什么都行（比如 /etc/shadow），内容会被写进实例元数据 | 只接受 authorized_keys 格式的公钥行，最大 16 KB | settings 单元测试 |
 | 13 | 低 | 上游 `update.rs` | 每天请求一次 GitHub API，并提示用上游安装脚本"升级"，这会**用上游版本覆盖掉这个加固过的 fork** | 删除更新检查 | — |
