@@ -1,0 +1,1 @@
+# oracle_4c24g_150GB_tokyo
