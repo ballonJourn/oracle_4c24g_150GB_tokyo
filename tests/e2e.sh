@@ -177,9 +177,9 @@ for kv in "OCPUS=40" "MEMORY_GB=512" "BOOT_VOLUME_GB=5000" "EXPECT_REGION=us-ash
     cp "$T/env.bak" "$C/catcher.env"; chmod 600 "$C/catcher.env"
 done
 reset; unset OCI_ARM_CATCHER_ENDPOINT
-sed -i 's/^RETRY_INTERVAL=.*/RETRY_INTERVAL=5/' "$C/catcher.env"
+sed -i 's/^RETRY_INTERVAL=.*/RETRY_INTERVAL=0.5/' "$C/catcher.env"
 "$BIN" check --env-file "$C/catcher.env" --oci-config "$C/oci/config" >"$T/out" 2>&1; rc=$?
-check "RETRY_INTERVAL=5 refused against real OCI (min 60)" bash -c "[[ $rc -eq 2 ]] && grep -q RETRY_INTERVAL '$T/out'"
+check "RETRY_INTERVAL=0.5 refused against real OCI (min 1)" bash -c "[[ $rc -eq 2 ]] && grep -q RETRY_INTERVAL '$T/out'"
 export OCI_ARM_CATCHER_ENDPOINT="http://127.0.0.1:$PORT"
 sed -i 's/^RETRY_INTERVAL=.*/RETRY_INTERVAL=300/' "$C/catcher.env"
 
@@ -200,6 +200,15 @@ check "  no temp credential file left behind" bash -c "! ls -a \"\${TMPDIR:-/tmp
 chmod 644 "$T/notify-mail.env"; "$BIN" notify-test --notify-file "$T/notify-mail.env" >/dev/null 2>&1; rc=$?
 check "  mail settings file chmod 644 -> refused" test "$rc" -eq 2
 chmod 600 "$T/notify-mail.env"
+
+echo "== fast polling: guard cadence and quiet log"
+reset; sed -i 's/^RETRY_INTERVAL=.*/RETRY_INTERVAL=0.05/' "$C/catcher.env"
+start_mock MOCK_FAILS=60 MOCK_EXISTING=terminated; : >"$T/launches.jsonl.guard"
+rc=$(run_bin)
+check "61 attempts, success" bash -c "[[ $rc -eq 0 && $(launches) -eq 61 ]]"
+check "  duplicate guard did not run every attempt (cadence 60 s)"     bash -c "[[ \$(wc -l <'$T/launches.jsonl.guard') -lt 5 ]]"
+check "  quiet log: far fewer lines than attempts" bash -c "[[ \$(grep -c 'Attempt #' '$T/out') -le 3 ]]"
+sed -i 's/^RETRY_INTERVAL=.*/RETRY_INTERVAL=1/' "$C/catcher.env"
 
 echo "== systemd unit rendering (CentOS 7 = systemd 219 vs current)"
 bash "$REPO/systemd/render.sh" 219 /home/dylan/oci-a1 ocia1 <"$REPO/systemd/oci-a1-catcher.service" >"$T/u219"

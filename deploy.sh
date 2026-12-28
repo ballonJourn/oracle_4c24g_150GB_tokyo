@@ -146,5 +146,5 @@ Installed in $BASE - nothing launched, service not enabled.
      "Configuration file preview"), then:  oci-a1 fix-perms
   3. oci-a1 discover     -> paste the OCID lines into $BASE/conf/catcher.env
   4. oci-a1 check        (read-only preflight)
-  5. oci-a1 start        (retries every 300 s; stops by itself on success)
+  5. oci-a1 start        (retries every RETRY_INTERVAL s; stops by itself on success)
 EOF

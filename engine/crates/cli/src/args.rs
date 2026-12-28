@@ -143,7 +143,7 @@ pub struct LaunchArgs {
 
     /// Seconds between attempts [default: 300].
     #[arg(long, value_name = "SECONDS")]
-    pub retry_interval: Option<u64>,
+    pub retry_interval: Option<f64>,
 
     /// Give up after this many attempts [default: never].
     #[arg(long, value_name = "N")]

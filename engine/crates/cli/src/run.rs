@@ -123,10 +123,14 @@ fn catch(
     }
     println!(
         "{}\n",
-        ui::dim(&format!("Retry interval: {}s", plan.interval.as_secs()))
+        ui::dim(&format!(
+            "Retry interval: {}s (auto back-off on 429; duplicate guard every {}s and after unclear results)",
+            plan.interval.as_secs_f64(),
+            plan.guard_every.as_secs()
+        ))
     );
 
-    match catcher::run(&client, &plan, &mut Console::new()) {
+    match catcher::run(&client, &plan, &mut Console::new(plan.interval)) {
         Ok(outcome) => {
             let instance = outcome.instance();
             let id = clean(&instance.id, 255);
@@ -231,7 +235,7 @@ fn check(launch: &LaunchArgs, common: &CommonArgs, env_file: &EnvFile) -> Result
             d.source_details
                 .boot_volume_size_in_gbs
                 .map_or("default".to_owned(), |g| g.to_string()),
-            plan.interval.as_secs(),
+            plan.interval.as_secs_f64(),
             plan.availability_domains.join(",")
         );
         use oci_arm_catcher_core::catcher::Launcher as _;

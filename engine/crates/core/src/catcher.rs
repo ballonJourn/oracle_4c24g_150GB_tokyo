@@ -94,6 +94,36 @@ pub struct Plan {
     pub interval: Duration,
     /// Give up after this many attempts; `None` keeps going.
     pub max_attempts: Option<u64>,
+    /// Run the duplicate guard at least this often (and always after an attempt whose outcome
+    /// is unknown: 5xx other than "out of capacity", or a network error). `ZERO` = every attempt.
+    pub guard_every: Duration,
+}
+
+/// First wait after a 429; doubles per consecutive 429 up to [`THROTTLE_MAX`].
+pub const THROTTLE_START: Duration = Duration::from_secs(30);
+/// Longest wait after repeated 429s.
+pub const THROTTLE_MAX: Duration = Duration::from_secs(600);
+
+/// How long to wait after `error`: the plan's interval, or an exponential back-off (honouring
+/// `Retry-After`) while OCI keeps answering 429.
+fn next_wait(
+    error: &Error,
+    reason: RetryReason,
+    throttle: &mut Option<Duration>,
+    interval: Duration,
+) -> Duration {
+    if reason == RetryReason::Throttled {
+        let backoff = throttle.map_or(THROTTLE_START, |b| (b * 2).min(THROTTLE_MAX));
+        *throttle = Some(backoff);
+        let retry_after = match error {
+            Error::Api(api) => api.retry_after.unwrap_or_default().min(THROTTLE_MAX),
+            _ => Duration::ZERO,
+        };
+        backoff.max(retry_after).max(interval)
+    } else {
+        *throttle = None;
+        interval
+    }
 }
 
 /// Progress, for the caller to display.
@@ -149,26 +179,33 @@ pub fn run(launcher: &impl Launcher, plan: &Plan, env: &mut impl Environment) ->
     let mut ad_index = 0;
     let mut token = env.new_token();
     let mut attempt = 0;
+    // Time (sum of waits) since the last clean guard; `None` forces a guard before the next
+    // launch.
+    let mut since_guard: Option<Duration> = None;
+    let mut throttle: Option<Duration> = None;
 
     loop {
         attempt += 1;
 
-        match launcher.existing_a1(&details.compartment_id) {
-            Ok(Some(instance)) => return Ok(Outcome::AlreadyExists(instance)),
-            Ok(None) => {}
-            Err(error) => {
-                if classify(&error).is_none() {
-                    return Err(error);
+        if since_guard.is_none_or(|t| t >= plan.guard_every) {
+            match launcher.existing_a1(&details.compartment_id) {
+                Ok(Some(instance)) => return Ok(Outcome::AlreadyExists(instance)),
+                Ok(None) => since_guard = Some(Duration::ZERO),
+                Err(error) => {
+                    let Some(reason) = classify(&error) else {
+                        return Err(error);
+                    };
+                    if plan.max_attempts.is_some_and(|max| attempt >= max) {
+                        return Err(error);
+                    }
+                    let wait = next_wait(&error, reason, &mut throttle, plan.interval);
+                    env.event(Event::GuardFailed {
+                        error: &error,
+                        wait,
+                    });
+                    env.sleep(wait);
+                    continue; // never launch while blind
                 }
-                if plan.max_attempts.is_some_and(|max| attempt >= max) {
-                    return Err(error);
-                }
-                env.event(Event::GuardFailed {
-                    error: &error,
-                    wait: plan.interval,
-                });
-                env.sleep(plan.interval);
-                continue;
             }
         }
 
@@ -193,19 +230,28 @@ pub fn run(launcher: &impl Launcher, plan: &Plan, env: &mut impl Environment) ->
 
         // After a network error the launch may have gone through without us hearing back.
         // Resending the identical request with the same token lets OCI hand back that
-        // instance instead of creating a second one (and the guard above catches it too).
-        // Anything else got a definite "no", so move on to the next AD with a new token.
+        // instance instead of creating a second one. Anything else got a definite "no", so
+        // move on to the next AD with a new token.
         if reason != RetryReason::Network {
             ad_index = (ad_index + 1) % plan.availability_domains.len();
             token = env.new_token();
         }
+        // Unknown outcome (a plain 5xx or no answer): the instance may exist now, so the
+        // guard runs before the next launch whatever guard_every says.
+        if matches!(reason, RetryReason::ServerError | RetryReason::Network) {
+            since_guard = None;
+        }
 
+        let wait = next_wait(&error, reason, &mut throttle, plan.interval);
+        if let Some(t) = since_guard.as_mut() {
+            *t += wait;
+        }
         env.event(Event::Retrying {
             error: &error,
             reason,
-            wait: plan.interval,
+            wait,
         });
-        env.sleep(plan.interval);
+        env.sleep(wait);
     }
 }
 
@@ -330,6 +376,7 @@ mod tests {
             availability_domains: ads.iter().map(|s| s.to_string()).collect(),
             interval: Duration::from_secs(300),
             max_attempts: None,
+            guard_every: Duration::ZERO,
         }
     }
 
@@ -463,6 +510,65 @@ mod tests {
         let err = run(&launcher, &plan(&["AD-1"]), &mut FakeEnv::default()).unwrap_err();
         assert!(err.to_string().contains("NotAuthenticated"));
         assert!(launcher.calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn fast_interval_guards_once_a_minute_and_after_unknown_outcomes() {
+        // 1.5 s interval, 60 s guard cadence: 100 capacity answers, then a plain 500, then ok.
+        let mut results: Vec<Result<Instance>> = (0..100).map(|_| Err(capacity())).collect();
+        results.push(Err(api(500, "InternalError", "something broke")));
+        results.push(Ok(instance()));
+        let launcher = FakeLauncher::new(results);
+        let mut p = plan(&["AD-1"]);
+        p.interval = Duration::from_millis(1500);
+        p.guard_every = Duration::from_secs(60);
+        run(&launcher, &p, &mut FakeEnv::default()).unwrap();
+        // first attempt + every 40 attempts (60 s / 1.5 s) + right after the plain 500
+        let guards = *launcher.guard_calls.borrow();
+        assert_eq!(guards, 1 + 100 / 40 + 1, "guards: {guards}");
+        assert_eq!(launcher.calls.borrow().len(), 102);
+    }
+
+    #[test]
+    fn throttling_backs_off_exponentially_then_recovers() {
+        let throttled = || api(429, "TooManyRequests", "slow down");
+        let launcher = FakeLauncher::new(vec![
+            Err(throttled()),
+            Err(throttled()),
+            Err(throttled()),
+            Err(capacity()),
+            Ok(instance()),
+        ]);
+        let mut p = plan(&["AD-1"]);
+        p.interval = Duration::from_millis(1500);
+        let mut env = FakeEnv::default();
+        run(&launcher, &p, &mut env).unwrap();
+        assert_eq!(
+            env.sleeps,
+            [
+                Duration::from_secs(30),
+                Duration::from_secs(60),
+                Duration::from_secs(120),
+                Duration::from_millis(1500)
+            ]
+        );
+    }
+
+    #[test]
+    fn retry_after_is_honoured_and_backoff_is_capped() {
+        let mut slow = ApiError::new(429, "TooManyRequests", "slow down");
+        slow.retry_after = Some(Duration::from_secs(90));
+        let mut results: Vec<Result<Instance>> = vec![Err(Error::Api(slow))];
+        results.extend((0..8).map(|_| Err(api(429, "TooManyRequests", "x"))));
+        results.push(Ok(instance()));
+        let launcher = FakeLauncher::new(results);
+        let mut p = plan(&["AD-1"]);
+        p.interval = Duration::from_millis(1500);
+        let mut env = FakeEnv::default();
+        run(&launcher, &p, &mut env).unwrap();
+        assert_eq!(env.sleeps[0], Duration::from_secs(90));
+        assert_eq!(*env.sleeps.last().unwrap(), THROTTLE_MAX);
+        assert!(env.sleeps.iter().all(|s| *s <= THROTTLE_MAX));
     }
 
     #[test]

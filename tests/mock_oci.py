@@ -104,6 +104,9 @@ class Handler(BaseHTTPRequestHandler):
                               "Canonical-Ubuntu-24.04-aarch64-2026.11.01-0",
                               "operatingSystem": "Canonical Ubuntu", "operatingSystemVersion": "24.04"}])
         elif path == "/20160918/instances":
+            if RECORD:
+                with open(RECORD + ".guard", "a") as f:
+                    f.write("list\n")
             # two pages, to exercise opc-next-page handling
             if q.get("page") != ["p2+/="]:
                 self.reply(200, [instance(1, "VM.Standard.E2.1.Micro", "RUNNING"),

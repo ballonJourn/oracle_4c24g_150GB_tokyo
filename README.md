@@ -1,7 +1,7 @@
 # oracle_4c24g_150GB_tokyo
 
 在一台常开的 Linux 主机上自动抢 Oracle Cloud **东京（ap-tokyo-1）** 的 `VM.Standard.A1.Flex`：
-**4 OCPU / 24 GB 内存 / 150 GB 启动盘**。每 5 分钟重试一次，创建成功后自动停止，以后也不会再创建。
+**4 OCPU / 24 GB 内存 / 150 GB 启动盘**。每 1.5 秒重试一次（遇到 429 自动退避），创建成功后自动停止，以后也不会再创建。
 
 程序本体在 `engine/`：它是 [deeplabua/oci-arm-catcher](https://github.com/deeplabua/oci-arm-catcher)
 v0.1.11 的文件（MIT 许可，不含 git 历史），在此基础上做了安全加固并加了新功能。
@@ -43,10 +43,10 @@ oci-a1 fix-perms
 oci-a1 discover
 runuser -u ocia1 -- vi /home/dylan/oci-a1/conf/catcher.env
 
-# 4. 只读预检：检查文件权限、配置、区域、4/24/150/300 这几个参数，以及是否已有 A1 实例
+# 4. 只读预检：检查文件权限、配置、区域、4/24/150 这几个参数和重试间隔，以及是否已有 A1 实例
 oci-a1 check
 
-# 5. 开始抢。只有这一步会真正创建实例
+# 5. 开始抢。只有这一步会真正创建实例。间隔很短时，日志每 5 分钟汇总一行
 oci-a1 start
 ```
 
@@ -65,7 +65,9 @@ oci-a1 start
 
 | 情况 | 会发生什么 |
 |---|---|
-| Out of host capacity / 429 / 5xx / 断网 | 300 秒后再试 |
+| Out of host capacity / 5xx / 断网 | 1.5 秒后再试（`RETRY_INTERVAL`）|
+| 429 被限流 | 自动退避：30 秒，之后翻倍，最长 10 分钟；有 Retry-After 时按它等；一旦请求不再被限流，就恢复 1.5 秒 |
+| 防重复检查 | 至少每 60 秒检查一次；每次结果说不准（5xx、断网）之后，下一次创建前一定先检查 |
 | 查询实例列表暂时失败 | 跳过这一轮，不盲目创建 |
 | 创建成功，或发现已有 A1 | 写入 `state/DONE`，发送通知，进程退出；systemd 以后不会再启动它 |
 | 认证失败 / OCID 错误 / LimitExceeded / 配置错误 | 写入 `state/STOPPED` 和原因，发送通知，**不会**反复重试 |
@@ -79,7 +81,7 @@ deploy.sh      构建并安装
 app/bin/ctl.sh 运维命令 oci-a1
 systemd/       加固过的服务单元（systemd-analyze security 评分 1.7）
 config/        catcher.env / notify.env 模板
-tests/         e2e.sh 和会校验 RSA 签名的模拟 OCI 服务端（46 个场景，含攻击场景）
+tests/         e2e.sh 和会校验 RSA 签名的模拟 OCI 服务端（49 个场景，含攻击场景）
 ```
 
 部署后的 `/home/dylan/oci-a1`：`bin/` 和 `app/` 归 root 所有（权限 755）；

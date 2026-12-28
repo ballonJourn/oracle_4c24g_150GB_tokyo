@@ -16,14 +16,18 @@ use oci_arm_catcher_core::{clean, is_ocid, is_region};
 
 /// Default wait between attempts: polite, and plenty fast for capacity that frees up in
 /// windows of minutes.
-const DEFAULT_INTERVAL: u64 = 300;
+const DEFAULT_INTERVAL: f64 = 300.0;
 
 // Fork hardening: bounds that keep a typo from hammering the API or launching a large,
 // billable instance.
-/// Shortest allowed wait between attempts (seconds).
-pub const MIN_INTERVAL: u64 = 60;
+/// Shortest allowed wait between attempts (seconds). Fast polling is made tolerable by the
+/// catcher's automatic back-off on 429 and by running the duplicate guard at most every
+/// [`GUARD_EVERY`] (plus after any attempt with an unknown outcome).
+pub const MIN_INTERVAL: f64 = 1.0;
 /// Longest allowed wait between attempts (seconds).
-pub const MAX_INTERVAL: u64 = 86_400;
+pub const MAX_INTERVAL: f64 = 86_400.0;
+/// Duplicate-guard cadence when attempts are frequent.
+pub const GUARD_EVERY: Duration = Duration::from_secs(60);
 /// A1.Flex sizes this tool will request: the free-tier ceiling of 4 OCPU / 24 GB.
 pub const MAX_OCPUS: f32 = 4.0;
 /// See [`MAX_OCPUS`].
@@ -219,18 +223,18 @@ pub fn plan(args: &LaunchArgs, file: &EnvFile) -> Result<Plan> {
             BOOT_GB_RANGE.end()
         ));
     }
-    // Against the loopback test mock (the only endpoint override the client accepts) short
-    // intervals are fine: nothing real can be hammered.
+    // Against the loopback test mock (the only endpoint override the client accepts) even
+    // shorter intervals are fine: nothing real can be hammered.
     let min_interval = if std::env::var_os(oci_arm_catcher_core::client::ENDPOINT_OVERRIDE_VAR)
         .is_some_and(|v| !v.is_empty())
     {
-        1
+        0.05
     } else {
         MIN_INTERVAL
     };
-    if !(min_interval..=MAX_INTERVAL).contains(&interval) {
+    if !(interval.is_finite() && (min_interval..=MAX_INTERVAL).contains(&interval)) {
         bad.push(format!(
-            "RETRY_INTERVAL={interval} must be {MIN_INTERVAL}..={MAX_INTERVAL} seconds"
+            "RETRY_INTERVAL={interval} must be {min_interval}..={MAX_INTERVAL} seconds (decimals allowed, e.g. 1.5)"
         ));
     }
     if max_attempts == Some(0) {
@@ -274,8 +278,9 @@ pub fn plan(args: &LaunchArgs, file: &EnvFile) -> Result<Plan> {
             metadata: BTreeMap::from([("ssh_authorized_keys".to_owned(), ssh_key)]),
         },
         availability_domains,
-        interval: Duration::from_secs(interval),
+        interval: Duration::from_secs_f64(interval),
         max_attempts,
+        guard_every: GUARD_EVERY,
     })
 }
 
@@ -535,8 +540,11 @@ MEMORY_GB=12
     #[test]
     fn tokyo_4_24_150_is_accepted_and_region_checked() {
         let dir = tempfile::tempdir().unwrap();
-        let f = tokyo(dir.path());
+        let mut f = tokyo(dir.path());
+        f.insert("RETRY_INTERVAL".into(), "1.5".into());
         let p = plan(&LaunchArgs::default(), &f).unwrap();
+        assert_eq!(p.interval, Duration::from_millis(1500));
+        assert_eq!(p.guard_every, GUARD_EVERY);
         assert_eq!(p.details.source_details.boot_volume_size_in_gbs, Some(150));
         assert!(check_region(&p, &f, "ap-tokyo-1").is_ok());
         let err = check_region(&p, &f, "us-ashburn-1")
@@ -555,7 +563,9 @@ MEMORY_GB=12
         let dir = tempfile::tempdir().unwrap();
         for (key, value, needle) in [
             ("RETRY_INTERVAL", "0", "RETRY_INTERVAL"),
-            ("RETRY_INTERVAL", "5", "RETRY_INTERVAL"),
+            ("RETRY_INTERVAL", "0.5", "RETRY_INTERVAL"),
+            ("RETRY_INTERVAL", "NaN", "RETRY_INTERVAL"),
+            ("RETRY_INTERVAL", "-1", "RETRY_INTERVAL"),
             ("OCPUS", "40", "OCPUS"),
             ("OCPUS", "NaN", "OCPUS"),
             ("OCPUS", "-1", "OCPUS"),

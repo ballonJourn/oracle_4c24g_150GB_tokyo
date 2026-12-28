@@ -10,13 +10,51 @@ use oci_arm_catcher_core::{Environment, Event, RetryReason, catcher, clean};
 pub struct Console {
     started: Instant,
     interactive: bool,
+    /// Fast polling: print a summary every [`SUMMARY_EVERY`] instead of two lines per attempt
+    /// (at 1.5 s that would be ~115k journal lines a day).
+    quiet: bool,
+    capacity_since_summary: u64,
+    attempts: u64,
+    last_summary: Instant,
 }
 
+/// Quiet mode kicks in below this interval.
+const QUIET_BELOW: Duration = Duration::from_secs(30);
+/// Summary cadence in quiet mode.
+const SUMMARY_EVERY: Duration = Duration::from_secs(300);
+/// Attempts printed in full before quiet mode starts summarising.
+const LOUD_FIRST: u64 = 3;
+
 impl Console {
-    pub fn new() -> Self {
+    pub fn new(interval: Duration) -> Self {
         Self {
             started: Instant::now(),
             interactive: std::io::stdout().is_terminal(),
+            quiet: interval < QUIET_BELOW,
+            capacity_since_summary: 0,
+            attempts: 0,
+            last_summary: Instant::now(),
+        }
+    }
+
+    fn loud(&self) -> bool {
+        !self.quiet || self.attempts <= LOUD_FIRST
+    }
+
+    fn maybe_summary(&mut self) {
+        if self.quiet
+            && self.last_summary.elapsed() >= SUMMARY_EVERY
+            && self.capacity_since_summary > 0
+        {
+            println!(
+                "{} {} attempts in the last {} min, all \"Out of host capacity\" (total {})",
+                dim(&self.stamp()),
+                self.capacity_since_summary,
+                SUMMARY_EVERY.as_secs() / 60,
+                self.attempts
+            );
+            self.capacity_since_summary = 0;
+            self.last_summary = Instant::now();
         }
     }
 
@@ -33,11 +71,22 @@ impl Environment for Console {
             Event::Attempt {
                 number,
                 availability_domain,
-            } => println!(
-                "{} Attempt #{number}  {}",
-                dim(&self.stamp()),
-                dim(&format!("({availability_domain})"))
-            ),
+            } => {
+                self.attempts = number;
+                if self.loud() {
+                    println!(
+                        "{} Attempt #{number}  {}",
+                        dim(&self.stamp()),
+                        dim(&format!("({availability_domain})"))
+                    );
+                    if self.quiet && number == LOUD_FIRST {
+                        println!(
+                            "{}",
+                            dim("  (fast polling: from now on a summary every 5 min)")
+                        );
+                    }
+                }
+            }
             Event::GuardFailed { error, .. } => println!(
                 "  -> {}  {}",
                 red(&clean(&error.to_string(), 300)),
@@ -45,7 +94,18 @@ impl Environment for Console {
                     "[could not list instances; skipping this attempt rather than launching blind]"
                 )
             ),
-            Event::Retrying { error, reason, .. } => {
+            Event::Retrying {
+                reason: RetryReason::OutOfCapacity,
+                ..
+            } if !self.loud() => {
+                self.capacity_since_summary += 1;
+                self.maybe_summary();
+            }
+            Event::Retrying {
+                error,
+                reason,
+                wait,
+            } => {
                 let label = match reason {
                     RetryReason::OutOfCapacity => "no capacity yet",
                     RetryReason::Throttled => "throttled",
@@ -58,13 +118,20 @@ impl Environment for Console {
                     Some((code, message)) => format!("{}: {message}", red(code)),
                     None => red(&text),
                 };
-                println!("  -> {line}  {}", dim(&format!("[{label}]")));
+                if reason == RetryReason::Throttled {
+                    println!(
+                        "  -> {line}  {}",
+                        dim(&format!("[{label}, backing off {}s]", wait.as_secs()))
+                    );
+                } else {
+                    println!("  -> {line}  {}", dim(&format!("[{label}]")));
+                }
             }
         }
     }
 
     fn sleep(&mut self, duration: Duration) {
-        if !self.interactive {
+        if !self.interactive || duration < Duration::from_secs(5) {
             std::thread::sleep(duration);
             return;
         }
