@@ -1,136 +1,193 @@
 #!/usr/bin/env bash
-# End-to-end test against tests/mock_oci.py (verifies real RSA signatures).
-# Uses a throwaway RSA key generated in a temp dir, NOT an Oracle key. No network.
+# End-to-end tests of the built binary against tests/mock_oci.py, which VERIFIES the RSA
+# signature of every request. Includes the attack scenarios from SECURITY_AUDIT.md.
+# Uses throwaway RSA keys generated in a temp dir - not Oracle keys. No internet.
 #
-#   tests/e2e.sh /path/to/oci-arm-catcher
+#   tests/e2e.sh [path/to/oci-arm-catcher]    (default: engine/target/release/oci-arm-catcher)
 set -uo pipefail
 REPO="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
-BIN="${1:?usage: tests/e2e.sh /path/to/oci-arm-catcher}"
+BIN="$(readlink -f "${1:-$REPO/engine/target/release/oci-arm-catcher}")"
+[[ -x "$BIN" ]] || { echo "build first: (cd engine && cargo build --release)"; exit 2; }
 PORT="${MOCK_PORT:-8799}"
 PASS=0; FAIL=0
-T="$(mktemp -d)"; MOCK_PID=0
+T="$(mktemp -d)"; chmod 700 "$T"; MOCK_PID=0
 cleanup() { [[ $MOCK_PID -gt 0 ]] && kill "$MOCK_PID" 2>/dev/null; rm -rf "$T"; }
 trap cleanup EXIT
 
-check() { if eval "$2"; then echo "  PASS  $1"; PASS=$((PASS+1)); else echo "  FAIL  $1"; FAIL=$((FAIL+1)); fi; }
+ok()  { echo "  PASS  $1"; PASS=$((PASS+1)); }
+bad() { echo "  FAIL  $1"; FAIL=$((FAIL+1)); }
+check() { if "${@:2}"; then ok "$1"; else bad "$1"; fi; }
 
-# ── fixture: a deployed BASE in a temp dir ───────────────────────────────────
-B="$T/base"
-mkdir -p "$B"/{bin,app/bin,app/lib,conf/oci,state,logs}
-cp "$REPO"/app/bin/*.sh "$B/app/bin/"; cp "$REPO"/app/lib/*.sh "$B/app/lib/"
-cp "$BIN" "$B/bin/oci-arm-catcher"
-openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$B/conf/oci/oci_api_key.pem" 2>/dev/null
-openssl pkey -in "$B/conf/oci/oci_api_key.pem" -pubout -out "$T/pub.pem"
-openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$T/wrong.pem" 2>/dev/null
-cat >"$B/conf/oci/config" <<EOF
+# ── fixture ──────────────────────────────────────────────────────────────────
+C="$T/conf"; S="$T/state"
+mkdir -p "$C/oci" "$S"; chmod 700 "$C" "$C/oci" "$S"
+openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "$C/oci/key.pem" 2>/dev/null
+openssl pkey -in "$C/oci/key.pem" -pubout -out "$T/pub.pem"
+cat >"$C/oci/config" <<EOF
 [DEFAULT]
 user=ocid1.user.oc1..testuser
 fingerprint=12:34:56:78:9a:bc:de:f0:12:34:56:78:9a:bc:de:f0
 tenancy=ocid1.tenancy.oc1..testtenancy
 region=ap-tokyo-1
-key_file=$B/conf/oci/oci_api_key.pem
+key_file=$C/oci/key.pem
 EOF
-echo "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITEST test@e2e" >"$B/conf/ssh.pub"
-sed -e "s#@BASE@#$B#g" \
+echo "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITEST test@e2e" >"$C/ssh.pub"
+sed -e "s#@BASE@/conf#$C#g" \
     -e 's#ocid1.tenancy.oc1..REPLACE#ocid1.tenancy.oc1..testtenancy#' \
     -e 's#REPLACE:AP-TOKYO-1-AD-1#Test:AP-TOKYO-1-AD-1#' \
     -e 's#ocid1.subnet.oc1.ap-tokyo-1.REPLACE#ocid1.subnet.oc1.ap-tokyo-1.testsubnet#' \
     -e 's#ocid1.image.oc1.ap-tokyo-1.REPLACE#ocid1.image.oc1.ap-tokyo-1.testubuntu#' \
-    "$REPO/config/catcher.env.example" >"$B/conf/catcher.env"
-chmod 700 "$B/conf" "$B/conf/oci"; find "$B/conf" -type f -exec chmod 600 {} +
+    -e 's#^RETRY_INTERVAL=.*#RETRY_INTERVAL=1#' \
+    "$REPO/config/catcher.env.example" >"$C/catcher.env"
+cp "$REPO/config/notify.env.example" "$C/notify.env"
+chmod 600 "$C"/catcher.env "$C"/notify.env "$C"/oci/* "$C/ssh.pub"
 
-export OCI_A1_BASE="$B" OCI_ARM_CATCHER_ENDPOINT="http://127.0.0.1:$PORT"
+export OCI_ARM_CATCHER_ENDPOINT="http://127.0.0.1:$PORT" NO_COLOR=1
+ARGS=(--env-file "$C/catcher.env" --oci-config "$C/oci/config" --state-dir "$S" --notify-file "$C/notify.env")
 
-start_mock() {   # start_mock VAR=value ...
+start_mock() {
     [[ $MOCK_PID -gt 0 ]] && { kill "$MOCK_PID" 2>/dev/null; wait "$MOCK_PID" 2>/dev/null; }
     : >"$T/launches.jsonl"
     env MOCK_PUBKEY="$T/pub.pem" MOCK_RECORD="$T/launches.jsonl" "$@" \
         python3 -I "$REPO/tests/mock_oci.py" "$PORT" & MOCK_PID=$!
     for _ in $(seq 50); do curl -s -o /dev/null "http://127.0.0.1:$PORT/" && return; sleep 0.1; done
 }
-fast_interval() { sed -i 's/^RETRY_INTERVAL=.*/RETRY_INTERVAL=1/' "$B/conf/catcher.env"; }
-real_interval() { sed -i 's/^RETRY_INTERVAL=.*/RETRY_INTERVAL=300/' "$B/conf/catcher.env"; }
-reset_state() { rm -f "$B"/state/DONE "$B"/state/STOPPED; }
-launches() { if [[ -f "$T/launches.jsonl" ]]; then wc -l <"$T/launches.jsonl" | tr -d " "; else echo 0; fi; }
+launches() { wc -l <"$T/launches.jsonl" | tr -d ' '; }
+reset() { rm -f "$S"/DONE "$S"/STOPPED; }
+run_bin() { timeout "${TMO:-60}" "$BIN" run "${ARGS[@]}" >"$T/out" 2>&1; echo $?; }
 
-echo "== duplicate guard (signed GET, paginated ListInstances)"
-start_mock MOCK_EXISTING=terminated
-"$B/app/bin/oci-guard.sh" >/dev/null 2>&1; rc=$?
-check "terminated A1 + other shapes over 2 pages -> no live A1 (exit 0)" "[[ $rc -eq 0 ]]"
-start_mock MOCK_EXISTING=running
-out="$("$B/app/bin/oci-guard.sh" 2>/dev/null)"; rc=$?
-check "running A1 on page 2 -> exit 10" "[[ $rc -eq 10 ]]"
-check "  reports its OCID" "[[ '$out' == ocid1.instance.oc1.ap-tokyo-1.test4* ]]"
-cp "$B/conf/oci/oci_api_key.pem" "$T/good.pem"; cp "$T/wrong.pem" "$B/conf/oci/oci_api_key.pem"
-"$B/app/bin/oci-guard.sh" >/dev/null 2>&1; rc=$?
-check "wrong key -> mock rejects signature -> exit 3 (permanent)" "[[ $rc -eq 3 ]]"
-cp "$T/good.pem" "$B/conf/oci/oci_api_key.pem"
+echo "== happy path: 2x Out of host capacity, then success"
+reset; start_mock MOCK_FAILS=2 MOCK_EXISTING=terminated
+rc=$(run_bin)
+check "exit 0" test "$rc" -eq 0
+check "  3 LaunchInstance calls" test "$(launches)" -eq 3
+check "  DONE holds the instance OCID (mode 600)" \
+    bash -c "grep -q ocid1.instance.oc1.ap-tokyo-1.caught '$S/DONE' && [[ \$(stat -c %a '$S/DONE') == 600 ]]"
+check "  every request: A1.Flex 4 OCPU / 24 GB / 150 GB, Tokyo AD, our SSH key" \
+    jq -e -s 'length == 3 and all(.[]; .shape == "VM.Standard.A1.Flex" and .shapeConfig.ocpus == 4
+        and .shapeConfig.memoryInGBs == 24 and .sourceDetails.bootVolumeSizeInGBs == 150
+        and .availabilityDomain == "Test:AP-TOKYO-1-AD-1"
+        and (.metadata.ssh_authorized_keys | test("AAAAITEST")))' "$T/launches.jsonl"
 
-echo "== preflight (ctl.sh check, read-only)"
-start_mock MOCK_EXISTING=terminated
-"$B/app/bin/ctl.sh" check >"$T/check.out" 2>&1; rc=$?
-check "check passes on a correct Tokyo 4/24/150/300 config" "[[ $rc -eq 0 ]]"
-check "  check made no launch call" "[[ $(launches) -eq 0 ]]"
-sed -i 's/^OCPUS=.*/OCPUS=2/' "$B/conf/catcher.env"
-"$B/app/bin/ctl.sh" check >"$T/check.out" 2>&1; rc=$?
-check "check refuses OCPUS=2" "[[ $rc -ne 0 ]] && grep -q 'OCPUS=2, expected 4' '$T/check.out'"
-sed -i 's/^OCPUS=.*/OCPUS=4/' "$B/conf/catcher.env"
-chmod 644 "$B/conf/oci/oci_api_key.pem"
-"$B/app/bin/ctl.sh" check >"$T/check.out" 2>&1; rc=$?
-check "check refuses a key that is not chmod 600" "[[ $rc -ne 0 ]] && grep -q 'must be 600' '$T/check.out'"
-chmod 600 "$B/conf/oci/oci_api_key.pem"
-
-echo "== hunt: 2x Out of host capacity, then success"
-fast_interval; reset_state; start_mock MOCK_FAILS=2 MOCK_EXISTING=terminated
-timeout 60 "$B/app/bin/run.sh" >"$T/run.out" 2>&1; rc=$?
-check "run.sh exit 0" "[[ $rc -eq 0 ]]"
-check "  3 LaunchInstance calls (2 retries + success)" "[[ $(launches) -eq 3 ]]"
-check "  DONE written with the instance OCID" "grep -q 'ocid1.instance.oc1.ap-tokyo-1.caught' '$B/state/DONE'"
-check "  every request: A1.Flex, 4 OCPU, 24 GB, 150 GB boot, Tokyo AD" \
-    "jq -e -s 'length == 3 and all(.[]; .shape == \"VM.Standard.A1.Flex\" and .shapeConfig.ocpus == 4 and .shapeConfig.memoryInGBs == 24 and .sourceDetails.bootVolumeSizeInGBs == 150 and .availabilityDomain == \"Test:AP-TOKYO-1-AD-1\")' '$T/launches.jsonl' >/dev/null"
-check "  SSH public key passed in metadata" "jq -e -s 'all(.[]; .metadata.ssh_authorized_keys | test(\"AAAAITEST\"))' '$T/launches.jsonl' >/dev/null"
-
-echo "== after success: never launches again"
+echo "== after success nothing is ever launched again"
 start_mock MOCK_FAILS=0
-timeout 20 "$B/app/bin/run.sh" >/dev/null 2>&1; rc=$?
-check "second run exits 0 immediately" "[[ $rc -eq 0 ]]"
-check "  zero LaunchInstance calls" "[[ $(launches) -eq 0 ]]"
+rc=$(run_bin)
+check "exit 0 immediately, 0 launches" bash -c "[[ $rc -eq 0 && $(launches) -eq 0 ]]"
 
-echo "== restart when an A1 already exists (crash / reboot / manual)"
-reset_state; start_mock MOCK_FAILS=0 MOCK_EXISTING=running
-timeout 20 "$B/app/bin/run.sh" >/dev/null 2>&1; rc=$?
-check "exit 0 and DONE written" "[[ $rc -eq 0 && -f '$B/state/DONE' ]]"
-check "  zero LaunchInstance calls" "[[ $(launches) -eq 0 ]]"
+echo "== duplicate guard"
+reset; start_mock MOCK_EXISTING=running
+rc=$(run_bin)
+check "live A1 on page 2 of ListInstances -> exit 0, DONE, 0 launches" \
+    bash -c "[[ $rc -eq 0 && -f '$S/DONE' && $(launches) -eq 0 ]]"
+reset; start_mock MOCK_LAUNCH=ghost MOCK_EXISTING=terminated
+rc=$(run_bin)
+check "500 that created the instance anyway -> found by next guard, exactly 1 launch" \
+    bash -c "[[ $rc -eq 0 && $(launches) -eq 1 ]] && grep -q 'already exists' '$T/out'"
 
-echo "== permanent error (LimitExceeded) stops for good"
-reset_state; start_mock MOCK_LAUNCH=limit MOCK_EXISTING=terminated
-timeout 30 "$B/app/bin/run.sh" >/dev/null 2>&1; rc=$?
-check "exit 3 (systemd RestartPreventExitStatus)" "[[ $rc -eq 3 ]]"
-check "  STOPPED written with reason" "grep -q 'LimitExceeded' '$B/state/STOPPED'"
-check "  exactly 1 launch attempt, no loop" "[[ $(launches) -eq 1 ]]"
-timeout 20 "$B/app/bin/run.sh" >/dev/null 2>&1; rc=$?
-check "  rerun refuses until reset (exit 3, no new call)" "[[ $rc -eq 3 && $(launches) -eq 1 ]]"
+echo "== permanent errors stop for good"
+reset; start_mock MOCK_LAUNCH=limit MOCK_EXISTING=terminated
+rc=$(run_bin)
+check "LimitExceeded -> exit 1, STOPPED, 1 launch" bash -c "[[ $rc -eq 1 && -f '$S/STOPPED' && $(launches) -eq 1 ]]"
+rc=$(run_bin)
+check "  rerun refused until reset, no new launch" bash -c "[[ $rc -eq 1 && $(launches) -eq 1 ]]"
+reset; start_mock MOCK_LAUNCH=auth MOCK_EXISTING=terminated
+rc=$(run_bin)
+check "401 during the hunt -> exit 1, STOPPED" bash -c "[[ $rc -eq 1 && -f '$S/STOPPED' ]]"
 
-echo "== revoked key during hunt (401) stops for good"
-reset_state; start_mock MOCK_LAUNCH=auth MOCK_EXISTING=terminated
-timeout 30 "$B/app/bin/run.sh" >/dev/null 2>&1; rc=$?
-check "exit 3, STOPPED written" "[[ $rc -eq 3 && -f '$B/state/STOPPED' ]]"
-
-echo "== systemctl stop (SIGTERM) mid-hunt leaves state untouched"
-reset_state; real_interval; start_mock MOCK_FAILS=1000 MOCK_EXISTING=terminated
-"$B/app/bin/run.sh" >/dev/null 2>&1 & RUN=$!
+echo "== process control"
+reset; sed -i 's/^RETRY_INTERVAL=.*/RETRY_INTERVAL=300/' "$C/catcher.env"
+start_mock MOCK_FAILS=1000 MOCK_EXISTING=terminated
+"$BIN" run "${ARGS[@]}" >/dev/null 2>&1 & RUN=$!
 for _ in $(seq 100); do [[ $(launches) -ge 1 ]] && break; sleep 0.1; done
+TMO=10 rc=$(run_bin)
+check "second concurrent run is locked out without launching" \
+    bash -c "[[ $rc -ne 0 && $(launches) -eq 1 ]] && grep -q 'another' '$T/out'"
 kill -TERM "$RUN"; wait "$RUN"; rc=$?
-check "exit 143 (no restart loop, no STOPPED/DONE)" "[[ $rc -eq 143 && ! -f '$B/state/STOPPED' && ! -f '$B/state/DONE' ]]"
-check "  catcher child is gone" "! pgrep -f '$B/bin/oci-arm-catcher' >/dev/null"
+check "SIGTERM (systemctl stop) leaves no DONE/STOPPED" bash -c "[[ $rc -ne 0 && ! -f '$S/STOPPED' && ! -f '$S/DONE' ]]"
+sed -i 's/^RETRY_INTERVAL=.*/RETRY_INTERVAL=1/' "$C/catcher.env"
 
-echo "== lock: two hunters never run at once"
-reset_state; start_mock MOCK_FAILS=1000 MOCK_EXISTING=terminated
-"$B/app/bin/run.sh" >/dev/null 2>&1 & RUN=$!
-for _ in $(seq 100); do [[ $(launches) -ge 1 ]] && break; sleep 0.1; done
-timeout 20 "$B/app/bin/run.sh" >/dev/null 2>&1; rc=$?
-check "second concurrent run exits without launching" "[[ $rc -eq 3 && $(launches) -eq 1 ]]"
-kill -TERM "$RUN"; wait "$RUN" 2>/dev/null
+echo "== attack: terminal escape injection from the server"
+reset; start_mock MOCK_LAUNCH=ansi MOCK_EXISTING=terminated
+rc=$(run_bin)
+check "ESC/BEL sequences in an OCI error never reach the terminal or log" \
+    bash -c "[[ $rc -eq 0 ]] && ! grep -q \$'\\x1b' '$T/out' && ! grep -q \$'\\x07' '$T/out'"
+check "  a newline in the message cannot fake a log line" bash -c "! grep -q '^FAKE: SUCCESS' '$T/out'"
+
+echo "== attack: redirect from the API endpoint"
+reset
+python3 -I -c 'import socket,sys; s=socket.socket(); s.bind(("127.0.0.1",8798)); s.listen(); s.settimeout(8)
+try:
+    c,_=s.accept(); open(sys.argv[1],"w").write("CONTACTED")
+except Exception: pass' "$T/stolen" & GRAB=$!
+start_mock MOCK_LAUNCH=redirect MOCK_REDIRECT_TO="http://127.0.0.1:8798/stolen" MOCK_EXISTING=terminated
+rc=$(run_bin); sleep 1; kill "$GRAB" 2>/dev/null; wait "$GRAB" 2>/dev/null
+check "307 is not followed: the LaunchInstance body never reaches the redirect target" \
+    bash -c "[[ ! -f '$T/stolen' && $rc -eq 1 ]]"
+
+echo "== attack: discover output injection (crafted subnet name)"
+start_mock MOCK_SUBNET_NAME=$'pub\nSSH_KEY_FILE="/tmp/attacker.pub"\n#'
+"$BIN" discover --oci-config "$C/oci/config" >"$T/disc" 2>&1
+check "no injected SSH_KEY_FILE line; output is one SUBNET_ID line" \
+    bash -c "! grep -q 'attacker' '$T/disc' && [[ \$(grep -c '^SUBNET_ID=' '$T/disc') -eq 1 ]]"
+check "  discover prints EXPECT_REGION=ap-tokyo-1" grep -q '^EXPECT_REGION="ap-tokyo-1"' "$T/disc"
+
+echo "== attack: signed requests sent elsewhere"
+for ep in "http://evil.example.com" "http://127.0.0.1.evil.com:80" "http://user:pw@127.0.0.1:$PORT" "http://10.1.2.3:$PORT"; do
+    reset; start_mock
+    OCI_ARM_CATCHER_ENDPOINT="$ep" rc=$(run_bin)
+    check "endpoint override $ep refused (exit 2), 0 launches" bash -c "[[ $rc -eq 2 && $(launches) -eq 0 ]]"
+done
+reset; cp "$C/oci/config" "$T/config.bak"
+sed -i 's#^region=.*#region=evil.com/x\##' "$C/oci/config"
+rc=$(run_bin)
+check "region 'evil.com/x#' in OCI config refused (host injection)" test "$rc" -eq 2
+cp "$T/config.bak" "$C/oci/config"; chmod 600 "$C/oci/config"
+
+echo "== attack: other users tampering with files"
+reset; chmod 644 "$C/oci/key.pem"; rc=$(run_bin)
+check "API key chmod 644 -> refused" bash -c "[[ $rc -eq 2 ]] && grep -q 'chmod 600' '$T/out'"
+chmod 600 "$C/oci/key.pem"
+chmod 666 "$C/catcher.env"; rc=$(run_bin)
+check "settings file world-writable -> refused" test "$rc" -eq 2
+chmod 600 "$C/catcher.env"
+chmod 646 "$C/ssh.pub"; start_mock; rc=$(run_bin)
+check "SSH public key writable by others -> refused, 0 launches" bash -c "[[ $rc -ne 0 && $(launches) -eq 0 ]]"
+chmod 600 "$C/ssh.pub"; reset
+chmod 644 "$C/notify.env"; rc=$(run_bin)
+check "notify file (bot token) chmod 644 -> refused" test "$rc" -eq 2
+chmod 600 "$C/notify.env"
+chmod 777 "$S"; rc=$(run_bin)
+check "state dir world-writable -> refused" test "$rc" -eq 2
+chmod 700 "$S"
+mkdir -p "$T/cwd"; echo 'SSH_KEY_FILE=/tmp/attacker.pub' >"$T/cwd/.env"
+(cd "$T/cwd" && "$BIN" run --oci-config "$C/oci/config" >"$T/out" 2>&1); rc=$?
+check "a .env in the current directory is ignored (missing settings -> exit 2)" \
+    bash -c "[[ $rc -eq 2 ]] && ! grep -q attacker '$T/out'"
+reset; start_mock
+(export SSH_KEY_FILE=/tmp/attacker.pub OCPUS=40; run_bin >/dev/null)
+check "SSH_KEY_FILE / OCPUS from the process environment are ignored" \
+    bash -c "jq -e -s 'all(.[]; .shapeConfig.ocpus == 4 and (.metadata.ssh_authorized_keys | test(\"AAAAITEST\")))' '$T/launches.jsonl' >/dev/null"
+
+echo "== dangerous settings"
+for kv in "OCPUS=40" "MEMORY_GB=512" "BOOT_VOLUME_GB=5000" "EXPECT_REGION=us-ashburn-1" "SUBNET_ID=ocid1.subnet.oc1.us-ashburn-1.x"; do
+    reset; cp "$C/catcher.env" "$T/env.bak"
+    sed -i "s#^${kv%%=*}=.*#$kv#" "$C/catcher.env"
+    start_mock; rc=$(run_bin)
+    check "$kv refused before any launch" bash -c "[[ $rc -ne 0 && $(launches) -eq 0 ]]"
+    cp "$T/env.bak" "$C/catcher.env"; chmod 600 "$C/catcher.env"
+done
+reset; unset OCI_ARM_CATCHER_ENDPOINT
+sed -i 's/^RETRY_INTERVAL=.*/RETRY_INTERVAL=5/' "$C/catcher.env"
+"$BIN" check --env-file "$C/catcher.env" --oci-config "$C/oci/config" >"$T/out" 2>&1; rc=$?
+check "RETRY_INTERVAL=5 refused against real OCI (min 60)" bash -c "[[ $rc -eq 2 ]] && grep -q RETRY_INTERVAL '$T/out'"
+export OCI_ARM_CATCHER_ENDPOINT="http://127.0.0.1:$PORT"
+sed -i 's/^RETRY_INTERVAL=.*/RETRY_INTERVAL=300/' "$C/catcher.env"
+
+echo "== check is read-only"
+reset; start_mock MOCK_EXISTING=terminated
+"$BIN" check --env-file "$C/catcher.env" --oci-config "$C/oci/config" --state-dir "$S" --notify-file "$C/notify.env" >"$T/out" 2>&1; rc=$?
+check "check passes, validates 4/24/150 and makes 0 launches" \
+    bash -c "[[ $rc -eq 0 && $(launches) -eq 0 ]] && grep -q '4 OCPU / 24 GB / boot 150 GB' '$T/out'"
 
 echo
 echo "result: $PASS passed, $FAIL failed"

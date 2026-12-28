@@ -1,0 +1,202 @@
+//! Command-line arguments.
+//!
+//! Every launch setting comes from a flag or the settings file (`--env-file`), flag first.
+//! Fork hardening: launch settings are NOT read from the process environment any more
+//! (generic names like `SSH_KEY_FILE` or `OCPUS` leaking in from a shell or a parent process
+//! could silently change what gets launched and who can log in to it).
+
+use std::path::PathBuf;
+
+use clap::{Args as ClapArgs, Parser, Subcommand};
+
+/// Grab Oracle Cloud's free ARM (A1.Flex) capacity the moment it appears.
+///
+/// Retries LaunchInstance until OCI stops answering "Out of host capacity", then launches your
+/// instance and notifies you. Talks to the OCI API directly: no OCI CLI, no Python.
+#[derive(Debug, Parser)]
+#[command(name = "oci-arm-catcher", version)]
+pub struct Args {
+    #[command(subcommand)]
+    pub command: Option<Command>,
+
+    #[command(flatten)]
+    pub launch: LaunchArgs,
+
+    #[command(flatten)]
+    pub common: CommonArgs,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Retry launching until capacity appears (the default).
+    Run(LaunchArgs),
+    /// Check that your OCI config and API key work (read-only).
+    Check,
+    /// Print the OCIDs you need, as lines ready to paste into .env (read-only).
+    Discover(DiscoverArgs),
+}
+
+/// Where credentials and settings come from.
+#[derive(Debug, Clone, ClapArgs)]
+pub struct CommonArgs {
+    /// Settings file in KEY=value form. Fork: no implicit ./.env (a file in whatever directory
+    /// you happen to be in must not decide the SSH key that gets root on the instance).
+    #[arg(long, global = true, env = "OCI_ARM_CATCHER_ENV", value_name = "FILE")]
+    pub env_file: Option<PathBuf>,
+
+    /// OCI config file [default: ~/.oci/config].
+    #[arg(long, global = true, env = "OCI_CONFIG_FILE", value_name = "FILE")]
+    pub oci_config: Option<PathBuf>,
+
+    /// Profile in the OCI config file.
+    #[arg(
+        long,
+        global = true,
+        env = "OCI_CLI_PROFILE",
+        default_value = "DEFAULT"
+    )]
+    pub profile: String,
+
+    /// Service mode: keep DONE / STOPPED markers and a lock file in this directory.
+    /// With DONE present nothing is launched; with STOPPED present a human must reset it.
+    #[arg(long, global = true, value_name = "DIR")]
+    pub state_dir: Option<PathBuf>,
+
+    /// Notification settings (KEY=value, chmod 600): TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID
+    /// and/or WEBHOOK_URL (https, Slack/Discord-style JSON).
+    #[arg(long, global = true, value_name = "FILE")]
+    pub notify_file: Option<PathBuf>,
+}
+
+impl LaunchArgs {
+    /// `run`'s options, each one not given after `run` taken from `before` — the options given
+    /// before the subcommand (`oci-arm-catcher --ocpus 2 run`).
+    pub fn or(&self, before: &LaunchArgs) -> LaunchArgs {
+        LaunchArgs {
+            compartment_id: self
+                .compartment_id
+                .clone()
+                .or_else(|| before.compartment_id.clone()),
+            availability_domains: self
+                .availability_domains
+                .clone()
+                .or_else(|| before.availability_domains.clone()),
+            subnet_id: self.subnet_id.clone().or_else(|| before.subnet_id.clone()),
+            image_id: self.image_id.clone().or_else(|| before.image_id.clone()),
+            ssh_key_file: self
+                .ssh_key_file
+                .clone()
+                .or_else(|| before.ssh_key_file.clone()),
+            ocpus: self.ocpus.or(before.ocpus),
+            memory_gb: self.memory_gb.or(before.memory_gb),
+            display_name: self
+                .display_name
+                .clone()
+                .or_else(|| before.display_name.clone()),
+            boot_volume_gb: self.boot_volume_gb.or(before.boot_volume_gb),
+            retry_interval: self.retry_interval.or(before.retry_interval),
+            max_attempts: self.max_attempts.or(before.max_attempts),
+        }
+    }
+}
+
+/// What to launch. Each flag falls back to the variable of the same name in .env.
+#[derive(Debug, Clone, Default, ClapArgs)]
+pub struct LaunchArgs {
+    /// Compartment OCID (the tenancy OCID works).
+    #[arg(long, value_name = "OCID")]
+    pub compartment_id: Option<String>,
+
+    /// Availability domain(s); comma-separated to rotate one per attempt.
+    #[arg(long, value_name = "AD[,AD...]")]
+    pub availability_domains: Option<String>,
+
+    /// Subnet OCID (public, if you want a public IP).
+    #[arg(long, value_name = "OCID")]
+    pub subnet_id: Option<String>,
+
+    /// ARM (aarch64) image OCID.
+    #[arg(long, value_name = "OCID")]
+    pub image_id: Option<String>,
+
+    /// SSH public key file (.pub).
+    #[arg(long, value_name = "FILE")]
+    pub ssh_key_file: Option<String>,
+
+    /// OCPUs (Always Free: 2 in total).
+    #[arg(long)]
+    pub ocpus: Option<f32>,
+
+    /// Memory in GB (Always Free: 12 in total).
+    #[arg(long)]
+    pub memory_gb: Option<f32>,
+
+    /// Instance name in the console [default: arm-free-1].
+    #[arg(long)]
+    pub display_name: Option<String>,
+
+    /// Boot volume size in GB [default: Oracle's, 50].
+    #[arg(long, value_name = "GB")]
+    pub boot_volume_gb: Option<u64>,
+
+    /// Seconds between attempts [default: 300].
+    #[arg(long, value_name = "SECONDS")]
+    pub retry_interval: Option<u64>,
+
+    /// Give up after this many attempts [default: never].
+    #[arg(long, value_name = "N")]
+    pub max_attempts: Option<u64>,
+}
+
+#[derive(Debug, Clone, ClapArgs)]
+pub struct DiscoverArgs {
+    /// Operating system to find the latest A1 image for.
+    #[arg(long, default_value = "Canonical Ubuntu")]
+    pub os: String,
+
+    /// Compartment to look in [default: COMPARTMENT_ID, else the tenancy].
+    #[arg(long, value_name = "OCID")]
+    pub compartment_id: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn global_options_go_before_or_after_the_subcommand() {
+        for argv in [
+            ["oci-arm-catcher", "--profile", "OTHER", "check"],
+            ["oci-arm-catcher", "check", "--profile", "OTHER"],
+        ] {
+            let args = Args::try_parse_from(argv).unwrap();
+            assert!(matches!(args.command, Some(Command::Check)));
+            assert_eq!(args.common.profile, "OTHER");
+        }
+    }
+
+    #[test]
+    fn launch_options_before_run_are_kept() {
+        let args = Args::try_parse_from([
+            "oci-arm-catcher",
+            "--ocpus",
+            "2",
+            "run",
+            "--memory-gb",
+            "12",
+        ])
+        .unwrap();
+        let Some(Command::Run(after)) = &args.command else {
+            panic!("{args:?}")
+        };
+        let launch = after.or(&args.launch);
+        assert_eq!((launch.ocpus, launch.memory_gb), (Some(2.0), Some(12.0)));
+        // After `run` wins.
+        let args = Args::try_parse_from(["oci-arm-catcher", "--ocpus", "2", "run", "--ocpus", "4"])
+            .unwrap();
+        let Some(Command::Run(after)) = &args.command else {
+            panic!("{args:?}")
+        };
+        assert_eq!(after.or(&args.launch).ocpus, Some(4.0));
+    }
+}

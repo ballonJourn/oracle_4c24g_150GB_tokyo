@@ -1,9 +1,9 @@
 # Never commit credentials or runtime state
 *.pem
+!engine/crates/signer/testdata/*.pem
 *.key
 .env
 *.env
 oci_api_key*
 /state/
-/logs/
 target/

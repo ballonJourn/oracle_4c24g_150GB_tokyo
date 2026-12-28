@@ -9,7 +9,12 @@ Env:
   MOCK_PUBKEY     PEM public key to verify against (required)
   MOCK_FAILS      LaunchInstance answers "Out of host capacity" this many times (default 2)
   MOCK_LAUNCH     "ok" (default) | "limit" (400 LimitExceeded) | "auth" (401)
+                  | "ansi" (500 whose text carries terminal escape sequences, then ok)
+                  | "redirect" (307 to MOCK_REDIRECT_TO) | "ghost" (500, but the instance
+                  now exists: shows up in ListInstances afterwards)
   MOCK_EXISTING   "" | "running" | "terminated" - an A1 instance on page 2 of ListInstances
+  MOCK_SUBNET_NAME  display name of the public subnet (for discover injection tests)
+  MOCK_REDIRECT_TO  URL for MOCK_LAUNCH=redirect
   MOCK_RECORD     file to append launch request bodies (JSON lines) to
 """
 import base64
@@ -29,7 +34,9 @@ FAILS = int(os.environ.get("MOCK_FAILS", "2"))
 LAUNCH = os.environ.get("MOCK_LAUNCH", "ok")
 EXISTING = os.environ.get("MOCK_EXISTING", "")
 RECORD = os.environ.get("MOCK_RECORD")
-state = {"launches": 0}
+SUBNET_NAME = os.environ.get("MOCK_SUBNET_NAME", "public")
+REDIRECT_TO = os.environ.get("MOCK_REDIRECT_TO", "http://127.0.0.1:9/stolen")
+state = {"launches": 0, "ghost": False}
 
 
 def instance(n, shape, lifecycle):
@@ -90,7 +97,7 @@ class Handler(BaseHTTPRequestHandler):
         elif path.endswith("/availabilityDomains"):
             self.reply(200, [{"name": AD}])
         elif path.endswith("/subnets"):
-            self.reply(200, [{"id": f"ocid1.subnet.oc1.{REGION}.testsubnet", "displayName": "public",
+            self.reply(200, [{"id": f"ocid1.subnet.oc1.{REGION}.testsubnet", "displayName": SUBNET_NAME,
                               "prohibitPublicIpOnVnic": False, "lifecycleState": "AVAILABLE"}])
         elif path.endswith("/images"):
             self.reply(200, [{"id": f"ocid1.image.oc1.{REGION}.testubuntu", "displayName":
@@ -104,7 +111,7 @@ class Handler(BaseHTTPRequestHandler):
                            {"opc-next-page": "p2+/="})
             else:
                 items = [instance(3, "VM.Standard.E2.1.Micro", "STOPPED")]
-                if EXISTING == "running":
+                if EXISTING == "running" or state["ghost"]:
                     items.append(instance(4, "VM.Standard.A1.Flex", "RUNNING"))
                 elif EXISTING == "terminated":
                     items.append(instance(4, "VM.Standard.A1.Flex", "TERMINATED"))
@@ -122,6 +129,19 @@ class Handler(BaseHTTPRequestHandler):
         state["launches"] += 1
         if LAUNCH == "auth":
             return self.reply(401, {"code": "NotAuthenticated", "message": "key revoked (mock)"})
+        if LAUNCH == "ghost":
+            state["ghost"] = True
+            return self.reply(500, {"code": "InternalError", "message": "Internal error (created anyway)"})
+        if LAUNCH == "redirect":
+            data = b""
+            self.send_response(307)
+            self.send_header("location", REDIRECT_TO)
+            self.send_header("content-length", "0")
+            self.end_headers()
+            return
+        if LAUNCH == "ansi" and state["launches"] == 1:
+            return self.reply(500, {"code": "Internal\u001b[31mError",
+                                    "message": "Out of host capacity.\u001b]0;pwned\u0007\u001b[2J\nFAKE: SUCCESS"})
         if LAUNCH == "limit":
             return self.reply(400, {"code": "LimitExceeded", "message": "standard-a1-core-count (mock)"})
         if state["launches"] <= FAILS:
