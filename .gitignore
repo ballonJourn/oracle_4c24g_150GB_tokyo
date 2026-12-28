@@ -1,0 +1,9 @@
+# Never commit credentials or runtime state
+*.pem
+*.key
+.env
+*.env
+oci_api_key*
+/state/
+/logs/
+target/

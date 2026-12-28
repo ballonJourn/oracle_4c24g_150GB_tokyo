@@ -1,0 +1,6 @@
+# Pinned upstream engine. deploy.sh refuses anything else.
+# Built and tested here: cargo test (19 passed) + tests/e2e.sh against a mock OCI API.
+UPSTREAM_REPO="deeplabua/oci-arm-catcher"
+UPSTREAM_TAG="v0.1.11"
+UPSTREAM_VERSION="0.1.11"
+UPSTREAM_COMMIT="4719ecffef7b4583c8c61928b5dc1f14f822d4ad"

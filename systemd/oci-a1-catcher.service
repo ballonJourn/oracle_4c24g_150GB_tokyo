@@ -1,0 +1,40 @@
+# Installed by deploy.sh; @BASE@ and @USER@ are filled in there.
+[Unit]
+Description=OCI Tokyo VM.Standard.A1.Flex catcher (4 OCPU / 24 GB / 150 GB)
+Documentation=https://github.com/deeplabua/oci-arm-catcher
+Wants=network-online.target
+After=network-online.target time-sync.target
+# Never start again once the instance exists or a human is needed
+ConditionPathExists=!@BASE@/state/DONE
+ConditionPathExists=!@BASE@/state/STOPPED
+# Keep restarting through crashes forever (no start-limit lockout)
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=@USER@
+Group=@USER@
+Environment=OCI_A1_BASE=@BASE@
+ExecStart=@BASE@/app/bin/run.sh
+# exit 3 = permanent (auth / bad OCID / LimitExceeded): do not loop on it
+Restart=on-failure
+RestartSec=60
+RestartPreventExitStatus=3
+KillMode=mixed
+TimeoutStopSec=30
+
+# Hardening: the service only needs to write its own state and logs
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=@BASE@/state @BASE@/logs
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
