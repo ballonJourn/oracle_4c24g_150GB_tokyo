@@ -183,6 +183,24 @@ check "RETRY_INTERVAL=5 refused against real OCI (min 60)" bash -c "[[ $rc -eq 2
 export OCI_ARM_CATCHER_ENDPOINT="http://127.0.0.1:$PORT"
 sed -i 's/^RETRY_INTERVAL=.*/RETRY_INTERVAL=300/' "$C/catcher.env"
 
+echo "== e-mail notification (curl SMTP against a local mock server)"
+printf '%s\n' 'MAIL_FROM=sender@163.com' 'MAIL_TO=dest@163.com' 'SMTP_PASS=TESTCODE12345678' \
+    'SMTP_URL=smtp://127.0.0.1:8797' >"$T/notify-mail.env"
+chmod 600 "$T/notify-mail.env"
+python3 -I "$REPO/tests/mock_smtp.py" 8797 "$T/smtp.log" & SMTP=$!; sleep 0.5
+( while kill -0 "$SMTP" 2>/dev/null; do ps -eo args >>"$T/ps.log"; sleep 0.05; done ) & PSW=$!
+"$BIN" notify-test --notify-file "$T/notify-mail.env" >"$T/out" 2>&1; rc=$?
+wait "$SMTP" 2>/dev/null; kill "$PSW" 2>/dev/null; wait "$PSW" 2>/dev/null
+check "notify-test exits 0 and the message was delivered" bash -c "[[ $rc -eq 0 ]] && grep -q '^DATA' '$T/smtp.log'"
+check "  authenticated as sender with the code from the file" grep -q '^AUTH sender@163.com:TESTCODE12345678' "$T/smtp.log"
+check "  envelope: from sender, to dest" \
+    bash -c "grep -q 'MAIL FROM:<sender@163.com>' '$T/smtp.log' && grep -q 'RCPT TO:<dest@163.com>' '$T/smtp.log'"
+check "  the code never appeared on any process command line" bash -c "[[ -s '$T/ps.log' ]] && ! grep -q TESTCODE '$T/ps.log'"
+check "  no temp credential file left behind" bash -c "! ls -a \"\${TMPDIR:-/tmp}\" | grep -q oci-a1-mail"
+chmod 644 "$T/notify-mail.env"; "$BIN" notify-test --notify-file "$T/notify-mail.env" >/dev/null 2>&1; rc=$?
+check "  mail settings file chmod 644 -> refused" test "$rc" -eq 2
+chmod 600 "$T/notify-mail.env"
+
 echo "== check is read-only"
 reset; start_mock MOCK_EXISTING=terminated
 "$BIN" check --env-file "$C/catcher.env" --oci-config "$C/oci/config" --state-dir "$S" --notify-file "$C/notify.env" >"$T/out" 2>&1; rc=$?

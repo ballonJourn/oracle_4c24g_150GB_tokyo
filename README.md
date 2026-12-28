@@ -13,7 +13,7 @@ v0.1.11 的文件（MIT 许可，不含 git 历史），在此基础上做了安
   OCI 返回 5xx 但实例其实已建好、进程重启、同时跑了两份程序，都不会建出第二台（第二台会计费）。
 - **服务模式**：`--state-dir` 目录下有三个文件：`DONE` 表示实例已存在，之后永远不再创建；
   `STOPPED` 表示遇到永久性错误，需要人工处理；`lock` 保证同一时间只有一个进程。
-- **服务器通知**：Telegram 或 Webhook，代替只能在桌面上用的通知。
+- **服务器通知**：邮件（SMTP）、Telegram 或 Webhook，代替只能在桌面上用的通知。
 - **安全加固**：共 17 项，包括文件权限检查（ssh 式）、不读当前目录的 `.env`、不跟随重定向、
   只用 HTTPS、清理服务端返回文本里的控制字符、限制参数范围并锁定区域、依赖漏洞清零。
 - 删除了更新检查、上游的发布流程，以及用 `source .env` 读配置的 legacy 脚本。
@@ -50,7 +50,8 @@ oci-a1 check
 oci-a1 start
 ```
 
-可选：在 `/home/dylan/oci-a1/conf/notify.env` 里填 Telegram 或 Webhook，权限必须是 600。
+可选：在 `/home/dylan/oci-a1/conf/notify.env` 里配置邮件、Telegram 或 Webhook（文件权限必须是 600），
+然后运行 `oci-a1 notify-test`，它会在和正式服务**相同的 systemd 沙箱**里发一条测试消息。
 
 ## 日常运维
 
@@ -78,7 +79,7 @@ deploy.sh      构建并安装
 app/bin/ctl.sh 运维命令 oci-a1
 systemd/       加固过的服务单元（systemd-analyze security 评分 1.7）
 config/        catcher.env / notify.env 模板
-tests/         e2e.sh 和会校验 RSA 签名的模拟 OCI 服务端（36 个场景，含攻击场景）
+tests/         e2e.sh 和会校验 RSA 签名的模拟 OCI 服务端（42 个场景，含攻击场景）
 ```
 
 部署后的 `/home/dylan/oci-a1`：`bin/` 和 `app/` 归 root 所有（权限 755）；

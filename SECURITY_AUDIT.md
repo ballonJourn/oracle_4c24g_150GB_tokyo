@@ -14,7 +14,7 @@ oci-request-signer 0.2.0，均为 MIT 许可）+ 本仓库的部署脚本（`dep
    - 网络上的攻击者（TLS 之外的部分）
    - 写错的配置导致自伤（被计费、刷爆 API）
    - 进程中断、重启、并发运行
-4. **修复后验证**：每条问题都有自动化测试。Rust 单元测试 65 个，端到端/攻击场景 36 个
+4. **修复后验证**：每条问题都有自动化测试。Rust 单元测试 67 个，端到端/攻击场景 42 个
    （`tests/e2e.sh`）。模拟服务端会**校验真实的 RSA 签名**。另外通过了 clippy `-D warnings`、
    shellcheck 和 `systemd-analyze security`（得分 1.7，评级 OK）。
 
@@ -43,6 +43,11 @@ oci-request-signer 0.2.0，均为 MIT 许可）+ 本仓库的部署脚本（`dep
 | 15 | 低 | 本仓库 main 分支：`common.sh` 和 `oci-guard.sh` 生成 curl `-K` 配置 | 写入 webhook URL、token、tenancy 等值时没有转义 `"`。能改配置文件的人可以注入 curl 参数（例如 `output=` 写任意文件） | 这部分 bash 已删除，通知和防重复检查都在 Rust 里实现，并做了格式校验；`NOTIFY_CMD`（任意命令）也已删除 | notify 单元测试 |
 | 16 | 低 | 本仓库 main 分支：`ctl.sh check` 和 `deploy.sh` | root 在服务用户的目录里执行 `git -C`、`openssl` 和 `>` 重定向，可能被预先放好的符号链接或 git 配置利用 | `deploy.sh` 写配置文件改为由服务用户执行"写临时文件再 rename"；`ctl.sh` 不再以 root 身份在这些目录里读写任何东西 | 代码审查 |
 | 17 | 信息 | 发行链路 | 上游的 Release / Homebrew / crates.io 发布工作流会用到上游作者的密钥 | 从 fork 中删除；新的 CI 只做测试和构建 | — |
+
+**后加的邮件通知（SMTP）**：所有字段都做严格的格式校验，防止往邮件头或 SMTP 信封里注入内容；
+只允许 smtps（隐式 TLS），明文 smtp 仅限 127.0.0.1；授权码写进一个权限 0600 的临时文件交给 curl，
+**不会出现在任何进程的命令行里**（e2e 测试会抓取进程列表来验证）；正文用 base64 编码，
+防止伪造 SMTP 的结束标记 `.`；notify 文件必须是 600。
 
 另外删掉的东西：`legacy/` 目录（那套 bash/PowerShell 脚本用 `source .env` 读取配置，等于执行任意代码）、
 `assets/` 里提交进仓库的演示私钥、上游 FUNDING 文件。签名库 `crates/signer/testdata/` 里的两个 RSA

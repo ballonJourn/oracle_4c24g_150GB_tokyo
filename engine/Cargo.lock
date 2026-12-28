@@ -545,7 +545,9 @@ name = "oci-arm-catcher"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "clap",
+ "httpdate",
  "libc",
  "oci-arm-catcher-core",
  "serde",

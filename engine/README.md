@@ -9,10 +9,10 @@ Source of the `oci-arm-catcher` binary this repository deploys.
 - Every change and why: [`../SECURITY_AUDIT.md`](../SECURITY_AUDIT.md).
 
 ```bash
-cargo test --workspace          # 65 tests, incl. security tests
+cargo test --workspace          # 67 tests, incl. security tests
 cargo clippy --workspace --all-targets -- -D warnings
 cargo build --release --locked
-../tests/e2e.sh                 # 36 end-to-end + attack scenarios against a signature-checking mock
+../tests/e2e.sh                 # 42 end-to-end + attack scenarios against a signature-checking mock
 ```
 
 Usage, for any region (the Tokyo deployment uses `../config/catcher.env.example`):

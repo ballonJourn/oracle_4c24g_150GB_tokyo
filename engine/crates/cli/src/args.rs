@@ -34,6 +34,8 @@ pub enum Command {
     Check,
     /// Print the OCIDs you need, as lines ready to paste into .env (read-only).
     Discover(DiscoverArgs),
+    /// Send a test message through every channel in --notify-file.
+    NotifyTest,
 }
 
 /// Where credentials and settings come from.

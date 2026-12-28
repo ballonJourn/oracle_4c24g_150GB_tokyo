@@ -5,6 +5,7 @@
 #   oci-a1 fix-perms          owners + 700/600 under conf/ and state/
 #   oci-a1 discover           read-only: OCIDs for conf/catcher.env
 #   oci-a1 check              read-only: config, key, settings, region, duplicate guard
+#   oci-a1 notify-test        send a test notification from inside the service's sandbox
 #   oci-a1 start              check, then enable + start the service (begins launching!)
 #   oci-a1 stop               stop + disable the service
 #   oci-a1 status             service state and DONE / STOPPED
@@ -65,6 +66,17 @@ case "${1:-}" in
         catcher check --env-file "$CONF/catcher.env" --state-dir "$STATE" --notify-file "$CONF/notify.env"
         echo "preflight passed - nothing was created."
         ;;
+    notify-test)
+        # Same user and the same sandbox properties as the real service, so a passing test
+        # proves the alert will also get out when the instance is caught.
+        unit_file="/etc/systemd/system/$UNIT"
+        mapfile -t props < <(sed -n '/^\[Service\]/,/^\[Install\]/p' "$unit_file" |
+            grep -E '^[A-Z][A-Za-z]+=' |
+            grep -vE '^(Type|ExecStart|Restart|RestartSec|RestartPreventExitStatus|TimeoutStopSec)=')
+        args=(); for p in "${props[@]}"; do args+=(-p "$p"); done
+        systemd-run --quiet --wait --pipe --collect "${args[@]}" \
+            "$BIN" notify-test --notify-file "$CONF/notify.env"
+        ;;
     start)
         "$0" check
         systemctl enable --now "$UNIT"
@@ -92,7 +104,7 @@ case "${1:-}" in
         echo "markers removed"
         ;;
     *)
-        sed -n '2,13p' "$0"
+        sed -n '2,14p' "$0"
         exit 2
         ;;
 esac

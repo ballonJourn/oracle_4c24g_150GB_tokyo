@@ -22,6 +22,7 @@ pub fn run(args: &Args) -> Result<()> {
         }
         Some(Command::Check) => check(&args.launch, &args.common, &env_file),
         Some(Command::Discover(discover)) => self::discover(discover, &args.common, &env_file),
+        Some(Command::NotifyTest) => notify_test(&args.common),
     }
 }
 
@@ -259,6 +260,23 @@ fn check(launch: &LaunchArgs, common: &CommonArgs, env_file: &EnvFile) -> Result
         }
     }
     Ok(())
+}
+
+fn notify_test(common: &CommonArgs) -> Result<()> {
+    let Some(path) = &common.notify_file else {
+        return Err(UsageError::new("pass --notify-file").into());
+    };
+    let notifier = Notifier::load(path)?;
+    if !notifier.is_configured() {
+        return Err(UsageError::new(format!("{} configures no channel", path.display())).into());
+    }
+    let failed = notifier.send("test notification - if you can read this, alerts will reach you");
+    if failed.is_empty() {
+        println!("OK: test notification sent");
+        Ok(())
+    } else {
+        anyhow::bail!("failed: {}", failed.join(", "))
+    }
 }
 
 /// Always Free instances can only be created in the tenancy's home region.
